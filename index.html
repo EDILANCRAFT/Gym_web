@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Serie</title>
+  <meta name="description" content="Tu bitácora de gym: rutinas, series, pesos e historial, sin internet.">
+  <meta name="theme-color" content="#10151C">
+  <script>
+    // Aplica el tema antes de dibujar para que no se vea un destello claro.
+    (function () {
+      var t = 'dark';
+      try { t = localStorage.getItem('serie-theme') || 'dark'; } catch (e) {}
+      if (t !== 'system') document.documentElement.dataset.theme = t;
+      try {
+        var bg = localStorage.getItem('serie-bg');
+        if (bg === 'off') document.documentElement.dataset.bg = 'off';
+        else if (bg) document.documentElement.dataset.bg = bg;
+      } catch (e) {}
+    })();
+  </script>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="css/styles.css">
+  <script type="module" src="js/app.js"></script>
+</head>
+<body>
+  <div id="splash" class="splash" aria-hidden="true">
+    <div class="splash-img" id="splash-img"></div>
+    <div class="splash-txt">
+      <p class="splash-hi">Bienvenido</p>
+      <p class="splash-name" id="splash-name">Inge Edisson</p>
+    </div>
+    <div class="splash-bar"><i></i></div>
+  </div>
+  <script>
+    // Bienvenida: nombre, imagen propia y si está activada (guardados en Ajustes).
+    (function () {
+      try {
+        if (localStorage.getItem('serie-splash') === 'off') {
+          document.getElementById('splash').remove();
+          return;
+        }
+        var n = localStorage.getItem('serie-greet');
+        if (n) document.getElementById('splash-name').textContent = n;
+        var img = localStorage.getItem('serie-splash-img');
+        if (img) document.getElementById('splash-img').style.backgroundImage = 'url(' + img + ')';
+      } catch (e) {}
+    })();
+  </script>
+  <div id="app-bg" class="app-bg" aria-hidden="true"></div>
+  <main id="main" class="wrap"><p class="empty">Cargando…</p></main>
+
+  <div id="rest" class="rest" hidden role="timer" aria-live="polite">
+    <div class="rest-bar" aria-hidden="true"><i id="rest-progress"></i></div>
+    <div class="rest-main">
+      <div class="rest-txt"><span id="rest-label">Descanso</span><strong id="rest-time">2:00</strong></div>
+      <button class="btn small" data-action="rest-add" data-s="30">+30 s</button>
+      <button class="btn small" data-action="rest-add" data-s="60">+1 min</button>
+      <button class="btn small ghost" data-action="rest-skip">Saltar</button>
+    </div>
+  </div>
+
+  <input type="file" id="photo-file" accept="image/*" hidden>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+  <nav class="nav" aria-label="Secciones">
+    <button class="nav-btn" data-view="train">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9v6M6 6v12M18 6v12M21 9v6M6 12h12"/></svg>
+      <span class="nav-label">Entrenar</span>
+    </button>
+    <button class="nav-btn" data-view="catalog">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>
+      <span class="nav-label">Ejercicios</span>
+    </button>
+    <button class="nav-btn" data-view="history">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19V10M10 19V5M16 19v-6M22 19H2"/></svg>
+      <span class="nav-label">Historial</span>
+    </button>
+    <button class="nav-btn" data-view="weight">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4" width="17" height="16" rx="4"/><path d="M8.5 10a3.5 3.5 0 0 1 7 0"/><path d="M12 10l1.5-2"/></svg>
+      <span class="nav-label">Peso</span>
+    </button>
+    <button class="nav-btn" data-view="settings">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>
+      <span class="nav-label">Ajustes</span>
+    </button>
+  </nav>
+
+  <dialog id="ask" class="ask">
+    <form method="dialog">
+      <p id="ask-text"></p>
+      <div class="ask-actions">
+        <button class="btn" id="ask-cancel" value="cancel">Cancelar</button>
+        <button class="btn danger-fill" id="ask-ok" value="ok">Confirmar</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="sheet" class="sheet" aria-label="Detalle">
+    <div class="sheet-body"></div>
+  </dialog>
+</body>
+</html>
