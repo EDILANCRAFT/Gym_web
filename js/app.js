@@ -65,7 +65,7 @@ function cacheImages(exIds) {
 
 /* ---------- estado ---------- */
 
-const DEFAULT_SETTINGS = { unit: 'kg', rest: 120, theme: 'dark', alarm: 'both', restV2: true, splash: true, greet: 'Inge Edisson', bg: 'medium' };
+const DEFAULT_SETTINGS = { unit: 'kg', rest: 120, theme: 'dark', alarm: 'both', restV2: true, splash: true, greet: '', bg: 'medium' };
 
 // Imagen de la bienvenida: la tuya si la cambiaste; si no, la original.
 const SPLASH_DEFAULT = 'icons/splash.jpg';
@@ -73,7 +73,7 @@ const splashImg = () => state.settings.splashImg || SPLASH_DEFAULT;
 function syncSplashPrefs() {
   try {
     localStorage.setItem('serie-splash', state.settings.splash === false ? 'off' : 'on');
-    localStorage.setItem('serie-greet', state.settings.greet || 'Inge Edisson');
+    localStorage.setItem('serie-greet', state.settings.greet || '');
     if (state.settings.splashImg) localStorage.setItem('serie-splash-img', state.settings.splashImg);
     else localStorage.removeItem('serie-splash-img');
   } catch {}
@@ -2187,14 +2187,14 @@ function renderSettings() {
 
       <h2 class="section">Pantalla de bienvenida</h2>
       <div class="card settings splash-set">
-        <div class="splash-prev" style="background-image:url('${h(splashImg())}')"><span>${h(s.greet || 'Inge Edisson')}</span></div>
+        <div class="splash-prev" style="background-image:url('${h(splashImg())}')"><span>${h(s.greet ? 'Bienvenido ' + s.greet : 'Bienvenido')}</span></div>
         <label class="row"><span>Mostrar al abrir la app</span>
           <select data-setting="splash">
             <option value="on" ${s.splash !== false ? 'selected' : ''}>Sí, 2 segundos</option>
             <option value="off" ${s.splash === false ? 'selected' : ''}>No</option>
           </select>
         </label>
-        <label class="row"><span>Nombre</span><input id="greet-name" class="greet-input" value="${h(s.greet || '')}" maxlength="30" placeholder="Inge Edisson"></label>
+        <label class="row"><span>Nombre</span><input id="greet-name" class="greet-input" value="${h(s.greet || '')}" maxlength="30" placeholder="Tu nombre (opcional)"></label>
         <div class="actions tight">
           <button class="btn" data-action="splash-img">Cambiar imagen</button>
           ${s.splashImg ? '<button class="btn" data-action="splash-reset">Usar la imagen original</button>' : ''}
@@ -2993,10 +2993,10 @@ function bindEvents() {
       await db.put('kv', state.settings, 'settings');
       toast('Ajuste guardado.');
     } else if (t.id === 'greet-name') {
-      state.settings.greet = t.value.trim() || 'Inge Edisson';
+      state.settings.greet = t.value.trim();
       await db.put('kv', state.settings, 'settings');
       syncSplashPrefs();
-      $('.splash-prev span').textContent = state.settings.greet;
+      $('.splash-prev span').textContent = state.settings.greet ? 'Bienvenido ' + state.settings.greet : 'Bienvenido';
       toast('Nombre guardado.');
     } else if (t.id === 'bg-file' && t.files[0]) {
       try {

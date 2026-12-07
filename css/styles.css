@@ -653,6 +653,8 @@ details.desc p { white-space: pre-line; margin-top: 8px; color: var(--muted); }
 }
 .splash-txt { position: relative; z-index: 1; text-shadow: 0 2px 18px rgba(0, 0, 0, 0.7); text-align: center; padding: 0 24px; animation: splash-in 0.7s ease-out both 0.15s; }
 .splash-hi { margin: 0; font: 600 1rem var(--text); letter-spacing: 0.04em; color: #9fb3d9; }
+.splash-name:empty { display: none; }
+.splash-txt:has(.splash-name:empty) .splash-hi { font: 700 clamp(2.2rem, 11vw, 3.4rem) / 1.05 var(--num); letter-spacing: -0.01em; color: inherit; }
 .splash-name { margin: 6px 0 0; font: 700 clamp(2.2rem, 11vw, 3.4rem) / 1.05 var(--num); letter-spacing: -0.01em; text-wrap: balance; }
 .splash-bar {
   position: absolute; z-index: 1; left: 50%; bottom: calc(env(safe-area-inset-bottom, 0px) + 64px);
