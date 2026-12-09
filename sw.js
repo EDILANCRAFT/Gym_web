@@ -2,7 +2,7 @@
 // Cuando cambies cualquier archivo, sube el número de VERSION para que
 // los celulares descarguen la versión nueva.
 
-const VERSION = 'serie-v14';
+const VERSION = 'serie-v15';
 const IMG_CACHE = 'serie-img';
 const IMG_MAX = 400;
 

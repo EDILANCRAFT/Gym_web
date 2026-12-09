@@ -100,10 +100,10 @@ export const vault = (() => {
     try {
       f = JSON.parse(text);
     } catch {
-      throw new VaultError('bad-file', 'El archivo de la nube no es de Serie.');
+      throw new VaultError('bad-file', 'El archivo de la nube no es de GYM.');
     }
     if (!f || f.app !== 'serie-sync' || f.v !== 1 || !f.salt || !f.iv || !f.data || !(f.iter >= 100000)) {
-      throw new VaultError('bad-file', 'El archivo de la nube no es de Serie.');
+      throw new VaultError('bad-file', 'El archivo de la nube no es de GYM.');
     }
     return f;
   }
@@ -237,7 +237,7 @@ export const vault = (() => {
   }
 
   async function putFile(token, repo, path, text, sha) {
-    const body = { message: 'Serie: sincronización cifrada', content: toB64(enc.encode(text)) };
+    const body = { message: 'GYM: sincronización cifrada', content: toB64(enc.encode(text)) };
     if (sha) body.sha = sha;
     const res = await gh(token, `/repos/${repo}/contents/${path}`, { method: 'PUT', body: JSON.stringify(body) });
     if (res.status === 409 || res.status === 422) throw new VaultError('conflict', 'Otro dispositivo cambió los datos al mismo tiempo.');

@@ -2622,7 +2622,7 @@ function openSyncSetup() {
       ${tokenField()}
       ${pwField('password', `Contraseña (mínimo ${vault.MIN_PW} caracteres)`)}
       ${pwField('password2', 'Repite la contraseña')}
-      <p class="muted small">Si la nube ya tiene datos de Serie, escribe la contraseña que usaste allí.</p>
+      <p class="muted small">Si la nube ya tiene datos de GYM, escribe la contraseña que usaste allí.</p>
       ${formFoot('Activar')}
     </form>`);
 }
@@ -2644,10 +2644,10 @@ function openSyncHelp() {
     <ol class="steps">
       <li>En GitHub toca <b>+ → New repository</b>. Nombre: <b>serie-datos</b>. Marca <b>Private</b> y toca <b>Create repository</b>.</li>
       <li>Ve a tu foto → <b>Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token</b>.</li>
-      <li>Nombre: <b>Serie</b>. En <b>Expiration</b> elige la fecha más lejana que te deje.</li>
+      <li>Nombre: <b>GYM</b>. En <b>Expiration</b> elige la fecha más lejana que te deje.</li>
       <li>En <b>Repository access</b> elige <b>Only select repositories</b> y marca solo <b>serie-datos</b>.</li>
       <li>En <b>Permissions → Repository permissions</b>, pon <b>Contents</b> en <b>Read and write</b>.</li>
-      <li>Toca <b>Generate token</b> y copia el token (empieza por <b>github_pat_</b>). Pégalo en Serie. No lo compartas con nadie.</li>
+      <li>Toca <b>Generate token</b> y copia el token (empieza por <b>github_pat_</b>). Pégalo en GYM. No lo compartas con nadie.</li>
     </ol>
     <p class="muted small">El token solo puede tocar ese repositorio. Aunque alguien lo obtuviera, solo vería datos cifrados.</p>`);
 }
@@ -2934,13 +2934,13 @@ async function exportData() {
     photos: Object.fromEntries(state.exercises.filter((e) => e.userImage && e.source !== 'custom').map((e) => [e.id, e.userImage])),
   };
   const json = JSON.stringify(payload, null, 1);
-  const fileName = `serie-copia-${new Date().toISOString().slice(0, 10)}.json`;
+  const fileName = `gym-copia-${new Date().toISOString().slice(0, 10)}.json`;
   // En la APK no hay descargas: se guarda en el celular y se abre el menú Compartir.
   const cap = window.Capacitor;
   if (cap && cap.isNativePlatform && cap.isNativePlatform() && cap.Plugins && cap.Plugins.Filesystem && cap.Plugins.Share) {
     try {
       const { uri } = await cap.Plugins.Filesystem.writeFile({ path: fileName, data: json, directory: 'CACHE', encoding: 'utf8' });
-      await cap.Plugins.Share.share({ title: 'Copia de Serie', dialogTitle: 'Guardar la copia de Serie', files: [uri] });
+      await cap.Plugins.Share.share({ title: 'Copia de GYM', dialogTitle: 'Guardar la copia de GYM', files: [uri] });
     } catch (err) {
       if (!/cancel/i.test(String(err && err.message))) toast(`No se pudo exportar la copia (${err.message}).`, 5000);
     }
@@ -2962,11 +2962,11 @@ async function importData(file) {
   try {
     data = JSON.parse(await file.text());
   } catch {
-    toast('Ese archivo no es una copia válida de Serie.');
+    toast('Ese archivo no es una copia válida de GYM.');
     return;
   }
   if (data.app !== 'serie' || !Array.isArray(data.routines) || !Array.isArray(data.sessions)) {
-    toast('Ese archivo no es una copia válida de Serie.');
+    toast('Ese archivo no es una copia válida de GYM.');
     return;
   }
   if (!(await ask(`La copia tiene ${data.routines.length} rutinas y ${data.sessions.length} entrenamientos. Reemplazará los datos actuales.`, 'Importar copia'))) return;
@@ -3465,7 +3465,7 @@ const actions = {
     }
     sheet(`
       ${sheetHead('Vincular otro dispositivo')}
-      <p>En el otro dispositivo abre Serie → Ajustes → <b>Vincular con un código</b>, pega este código y escribe tu contraseña.</p>
+      <p>En el otro dispositivo abre GYM → Ajustes → <b>Vincular con un código</b>, pega este código y escribe tu contraseña.</p>
       <textarea class="code-box" readonly rows="4">${h(code)}</textarea>
       <div class="actions"><button class="btn primary wide" data-action="copy-code">Copiar código</button></div>
       <p class="muted small">El código va cifrado con tu contraseña: sin ella no sirve. Aun así, envíatelo solo a ti mismo.</p>`);

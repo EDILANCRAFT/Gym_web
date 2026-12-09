@@ -1,6 +1,6 @@
 {
-  "name": "Serie: bitácora de gym",
-  "short_name": "Serie",
+  "name": "GYM: bitácora de entrenamiento",
+  "short_name": "GYM",
   "description": "Rutinas, series, pesos e historial de tus entrenamientos, sin internet.",
   "lang": "es",
   "start_url": "./",
