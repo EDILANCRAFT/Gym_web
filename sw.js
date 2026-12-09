@@ -2,7 +2,7 @@
 // Cuando cambies cualquier archivo, sube el número de VERSION para que
 // los celulares descarguen la versión nueva.
 
-const VERSION = 'serie-v11';
+const VERSION = 'serie-v14';
 const IMG_CACHE = 'serie-img';
 const IMG_MAX = 400;
 
@@ -13,6 +13,7 @@ const SHELL = [
   './js/app.js',
   './js/db.js',
   './js/wger.js',
+  './js/vault.js',
   './manifest.webmanifest',
   './icons/icon-192.png',
   './icons/icon-512.png',

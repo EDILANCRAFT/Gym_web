@@ -39,7 +39,41 @@ const done = (tx) =>
     tx.onabort = () => reject(tx.error);
   });
 
+// Sincronización: los cambios de estos almacenes llevan la hora en que se hicieron
+// (_m) y los borrados dejan una marca, para combinar los datos entre dispositivos.
+const SYNCED = new Set(['routines', 'sessions', 'weights', 'exercises']);
+const NEW_IDS = new Set(['routines', 'sessions']);
+// Identificador único entre dispositivos (número, para no cambiar el resto de la app).
+const uid = () => Date.now() * 1000 + Math.floor(Math.random() * 1000);
+
+function stamp(store, value, key) {
+  const synced = SYNCED.has(store) || (store === 'kv' && key === 'settings');
+  if (!synced || !value || typeof value !== 'object') return false;
+  if (NEW_IDS.has(store) && value.id == null) value.id = uid();
+  value._m = Date.now();
+  return true;
+}
+
+async function addTombs(store, keys) {
+  if (!keys.length) return;
+  const d = await openDB();
+  const tx = d.transaction('kv', 'readwrite');
+  const finished = done(tx);
+  const os = tx.objectStore('kv');
+  const tomb = (await asPromise(os.get('tomb'))) || {};
+  const now = Date.now();
+  for (const k of keys) tomb[`${store}:${k}`] = now;
+  os.put(tomb, 'tomb');
+  await finished;
+}
+
+const changed = () => {
+  if (typeof db.onChange === 'function') db.onChange();
+};
+
 export const db = {
+  onChange: null,
+
   async get(store, key) {
     const d = await openDB();
     return asPromise(d.transaction(store).objectStore(store).get(key));
@@ -51,12 +85,14 @@ export const db = {
   },
 
   async put(store, value, key) {
+    const synced = stamp(store, value, key);
     const d = await openDB();
     const tx = d.transaction(store, 'readwrite');
     const finished = done(tx);
     const os = tx.objectStore(store);
     const id = await asPromise(key === undefined ? os.put(value) : os.put(value, key));
     await finished;
+    if (synced) changed();
     return id;
   },
 
@@ -66,22 +102,57 @@ export const db = {
     const finished = done(tx);
     tx.objectStore(store).delete(key);
     await finished;
+    if (SYNCED.has(store)) {
+      await addTombs(store, [key]);
+      changed();
+    }
   },
 
   async clear(store) {
     const d = await openDB();
+    const keys = SYNCED.has(store) ? await asPromise(d.transaction(store).objectStore(store).getAllKeys()) : [];
     const tx = d.transaction(store, 'readwrite');
     const finished = done(tx);
     tx.objectStore(store).clear();
     await finished;
+    if (SYNCED.has(store)) {
+      await addTombs(store, keys);
+      changed();
+    }
   },
 
   async bulkPut(store, values) {
+    let synced = false;
+    for (const v of values) synced = stamp(store, v) || synced;
     const d = await openDB();
     const tx = d.transaction(store, 'readwrite');
     const finished = done(tx);
     const os = tx.objectStore(store);
     for (const v of values) os.put(v);
+    await finished;
+    if (synced) changed();
+  },
+
+  // Para la sincronización: guarda tal cual, sin marcas nuevas.
+  async rawPut(store, value, key) {
+    const d = await openDB();
+    const tx = d.transaction(store, 'readwrite');
+    const finished = done(tx);
+    const os = tx.objectStore(store);
+    if (key === undefined) os.put(value);
+    else os.put(value, key);
+    await finished;
+  },
+
+  // Para la sincronización: escribe y borra tal cual, sin marcas nuevas.
+  async apply(store, puts, dels, { clearFirst = false } = {}) {
+    const d = await openDB();
+    const tx = d.transaction(store, 'readwrite');
+    const finished = done(tx);
+    const os = tx.objectStore(store);
+    if (clearFirst) os.clear();
+    for (const k of dels) os.delete(k);
+    for (const v of puts) os.put(v);
     await finished;
   },
 
@@ -95,11 +166,13 @@ export const db = {
     const keep = new Set(newList.map((e) => e.id));
     const photos = new Map(current.filter((e) => e.userImage).map((e) => [e.id, e.userImage]));
     const esNames = new Map(current.filter((e) => e.nameEsPlan).map((e) => [e.id, e.nameEsPlan]));
+    const marks = new Map(current.filter((e) => e._m).map((e) => [e.id, e._m]));
     for (const e of current) {
       if (e.source !== 'custom' && !keep.has(e.id)) os.delete(e.id);
     }
     for (const e of newList) {
       if (photos.has(e.id)) e.userImage = photos.get(e.id); // conservar tus fotos
+      if (marks.has(e.id)) e._m = marks.get(e.id);
       if (esNames.has(e.id) && e.name === e.nameEn) {
         e.name = esNames.get(e.id); // conservar el nombre en español del plan
         e.nameEsPlan = e.name;

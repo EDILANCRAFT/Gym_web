@@ -1,4 +1,5 @@
 import { db } from './db.js';
+import { vault } from './vault.js';
 import { downloadCatalog, CATEGORIES, downloadFedb, downloadEdb, mergeSources, nameTokens } from './wger.js';
 
 /* ---------- utilidades ---------- */
@@ -174,6 +175,10 @@ async function init() {
   render();
   if (state.active) startTicker();
 
+  // Sincronización cifrada entre dispositivos (solo si la activaste en Ajustes).
+  db.onChange = () => vault.schedule();
+  vault.start({ db, onApplied: reloadData, onStatus: syncStatus, choose: chooseData });
+
   if ('serviceWorker' in navigator) {
     // En la APK los archivos de la app ya están en el celular: el service worker
     // solo guarda las imágenes de los ejercicios para verlas sin internet.
@@ -202,7 +207,10 @@ function render() {
   });
   $('.nav-btn[data-view="train"] .nav-label').textContent = state.active ? 'Entrenando' : 'Entrenar';
   $('.nav-btn[data-view="train"]').classList.toggle('live', !!state.active);
-  if (state.view === 'settings') updatePersistStatus();
+  if (state.view === 'settings') {
+    updatePersistStatus();
+    updateSyncBox();
+  }
 }
 
 /* ---------- navegación y botón atrás ----------
@@ -647,6 +655,253 @@ function sparkline(values) {
     </svg>`;
 }
 
+/* ---------- análisis de progreso y sugerencia de peso ----------
+   Doble progresión: dentro de tu rango de repeticiones (por ejemplo 8-12)
+   primero subes reps con el mismo peso; cuando llegas al tope en todas las
+   series, subes el peso el escalón más pequeño de ese equipo y vuelves a la
+   parte baja del rango. Además se revisa: la tendencia del 1RM estimado,
+   estancamientos, bajones, cuánta caída de reps hay entre series y cuánto
+   tiempo pasó desde la última vez. */
+
+function repRange(exId, hint) {
+  let src = hint;
+  if (!src) {
+    for (const s of state.sessions) {
+      const e = s.entries.find((x) => x.exId === exId && x.reps);
+      if (e) {
+        src = e.reps;
+        break;
+      }
+    }
+  }
+  if (!src) src = state.routines.flatMap((r) => r.items || []).find((i) => i.exId === exId && i.reps)?.reps;
+  const m = String(src || '').match(/(\d+)\s*(?:-|–|a)\s*(\d+)/);
+  if (m) return [Math.min(+m[1], +m[2]), Math.max(+m[1], +m[2])];
+  const one = String(src || '').match(/\d+/);
+  if (one && +one[0] > 0) return [Math.max(1, +one[0] - 2), +one[0]];
+  return [8, 12];
+}
+
+// El salto de peso más pequeño razonable para ese equipo.
+function weightStep(exId) {
+  const e = state.exMap.get(exId) || {};
+  const eq = (e.equipment || []).join(' ');
+  const lower = ['Piernas', 'Pantorrillas'].includes(e.category);
+  const kg = /Mancuerna|Kettlebell/.test(eq) ? 2 : lower ? 5 : 2.5;
+  if (state.settings.unit === 'lb') return kg >= 5 ? 10 : 5;
+  return kg;
+}
+
+const roundTo = (x, step) => Math.max(step, Math.round(x / step) * step);
+const fmtKg = (x) => `${fmtNum.format(Math.round(x * 100) / 100)} ${state.settings.unit}`;
+
+function analyzeExercise(exId, hint) {
+  const [lo, hi] = repRange(exId, hint);
+  const unit = state.settings.unit;
+  const S = exerciseHistory(exId)
+    .map((x) => {
+      const sets = x.sets.filter((z) => num(z.r) > 0);
+      if (!sets.length) return null;
+      const W = Math.max(...sets.map((z) => num(z.w) || 0));
+      const top = sets.filter((z) => (num(z.w) || 0) === W).map((z) => num(z.r));
+      return {
+        date: x.date,
+        W,
+        top,
+        reps: sets.map((z) => num(z.r)),
+        e1: bestE1rm(sets),
+        totalReps: sets.reduce((n, z) => n + num(z.r), 0),
+        days: (Date.now() - new Date(x.date).getTime()) / 86400000,
+      };
+    })
+    .filter(Boolean);
+  if (!S.length) {
+    return {
+      status: 'new',
+      label: 'Primera vez',
+      headline: 'Encuentra tu peso de trabajo',
+      why: `Elige un peso con el que llegues a ${lo}-${hi} repeticiones dejando 1 o 2 en reserva, con buena técnica.`,
+      tips: [],
+      range: [lo, hi],
+    };
+  }
+  const L = S[0];
+  const P = S[1];
+  const bw = L.W === 0;
+  const metric = (x) => (bw ? x.totalReps : x.e1); // sin peso, se mide por repeticiones
+  const step = weightStep(exId);
+  const res = { range: [lo, hi], last: L, sessions: S.length, tips: [], step };
+
+  // Tendencia: la última sesión contra la de hace 3 a 6 semanas (o la más antigua).
+  const ref = S.find((x) => x.days - L.days >= 21 && x.days - L.days <= 49) || (S.length >= 3 ? S[S.length - 1] : null);
+  if (ref && metric(ref)) {
+    res.trendPct = ((metric(L) - metric(ref)) / metric(ref)) * 100;
+    res.trendWeeks = Math.max(1, Math.round((ref.days - L.days) / 7));
+  }
+  const recent = S.slice(0, 6);
+  const bestIdx = recent.reduce((bi, x, i) => (metric(x) > metric(recent[bi]) * 1.005 ? i : bi), recent.length - 1);
+  const bestAll = Math.max(...S.map(metric));
+  const prevBest = S.length > 1 ? Math.max(...S.slice(1, 5).map(metric)) : 0;
+  const isPR = S.length > 1 && metric(L) > Math.max(...S.slice(1).map(metric));
+  const stalled = recent.length >= 4 && bestIdx >= 3; // 3 sesiones o más sin superar tu mejor marca
+  const dropped = prevBest && metric(L) < prevBest * 0.93;
+  const declining = S.length >= 3 && metric(S[0]) < metric(S[1]) && metric(S[1]) < metric(S[2]); // 3 sesiones bajando seguidas
+  const droppedTwice = dropped && P && ((S[2] && metric(P) < Math.max(...S.slice(2, 6).map(metric)) * 0.95) || declining);
+  res.e1 = L.e1;
+  res.e1Best = Math.max(...S.map((x) => x.e1));
+  res.isPR = isPR;
+
+  res.label =
+    S.length < 2 ? 'Pocos datos' : dropped || declining ? 'Bajando' : stalled ? 'Estancado' : isPR || (res.trendPct ?? 0) >= 1.5 ? 'Progresando' : 'Estable';
+  res.tone = { 'Pocos datos': 'muted', Estancado: 'warn', Bajando: 'down', Progresando: 'up', Estable: 'muted' }[res.label];
+
+  const allTop = L.top.every((r) => r >= hi);
+  const firstLow = L.top[0] < lo;
+  const prevW = P ? P.W : null;
+  const justIncreased = prevW != null && L.W > prevW;
+
+  if (L.days > 21) {
+    const w = bw ? 0 : roundTo(L.W * 0.9, step);
+    Object.assign(res, {
+      status: 'back',
+      headline: bw ? 'Vuelve con calma' : `Vuelve con ${fmtKg(w)}`,
+      why: `Hace ${Math.round(L.days / 7)} semanas que no lo haces. ${bw ? 'Haz unas reps menos que la última vez' : `Empieza un 10 % por debajo de ${fmtKg(L.W)}`} y en 1 o 2 sesiones vuelves a tu nivel.`,
+      suggestW: bw ? null : w,
+      targetReps: L.reps.map(() => lo),
+    });
+  } else if (bw) {
+    if (allTop) {
+      Object.assign(res, {
+        status: 'up',
+        headline: 'Hazlo más difícil',
+        why: `Llegaste a ${hi}+ reps en todas las series. Añade peso (un disco o una mancuerna), baja más lento (3 s) o haz una pausa abajo.`,
+        targetReps: L.reps.map(() => lo),
+      });
+    } else {
+      Object.assign(res, {
+        status: 'reps',
+        headline: 'Suma 1 rep por serie',
+        why: `Hiciste ${L.reps.join(', ')}. Objetivo hoy: ${L.reps.map((r) => Math.min(hi, r + 1)).join(', ')}.`,
+        targetReps: L.reps.map((r) => Math.min(hi, r + 1)),
+      });
+    }
+  } else if (droppedTwice) {
+    const w = roundTo(L.W * 0.9, step);
+    Object.assign(res, {
+      status: 'deload',
+      headline: `Descarga: baja a ${fmtKg(w)}`,
+      why: 'Tu rendimiento viene bajando varias sesiones seguidas: es señal de fatiga acumulada. Una semana más liviana y luego retomas el peso con más fuerza.',
+      suggestW: w,
+      targetReps: L.reps.map(() => hi),
+    });
+    res.tips.push('Revisa el sueño (7-9 h), comer suficiente proteína y no entrenar el mismo músculo dos días seguidos.');
+  } else if (dropped) {
+    Object.assign(res, {
+      status: 'keep',
+      headline: `Repite ${fmtKg(L.W)}`,
+      why: `La última vez rendiste un ${Math.round((1 - metric(L) / prevBest) * 100)} % menos que tu nivel. Puede ser un mal día: repite el peso antes de subir.`,
+      suggestW: L.W,
+      targetReps: P ? P.reps.slice(0, L.reps.length) : L.reps,
+    });
+  } else if (stalled) {
+    const w = roundTo(L.W * 0.9, step);
+    Object.assign(res, {
+      status: 'deload',
+      headline: `Rompe el estancamiento: ${fmtKg(w)}`,
+      why: `Llevas ${bestIdx} sesiones sin superar tu mejor marca. Baja un 10 %, haz ${hi} reps limpias y vuelve a subir: suele destrabar el progreso.`,
+      suggestW: w,
+      targetReps: L.reps.map(() => hi),
+    });
+    res.tips.push('Si tras la descarga sigues igual, cambia 3 o 4 semanas a un ejercicio alterno del mismo músculo.');
+  } else if (allTop) {
+    const w = roundTo(L.W + step, step);
+    const jump = (w - L.W) / L.W;
+    Object.assign(res, {
+      status: 'up',
+      headline: `Sube a ${fmtKg(w)}`,
+      why: `Hiciste ${L.top.length} ${L.top.length === 1 ? 'serie' : 'series'} de ${hi}+ reps con ${fmtKg(L.W)}: ya dominas ese peso. Con el nuevo apunta a ${lo}-${Math.min(hi, lo + 2)} reps.`,
+      suggestW: w,
+      targetReps: L.reps.map(() => lo),
+    });
+    if (jump > 0.12) res.tips.push(`El salto es grande (+${Math.round(jump * 100)} %). Si no llegas a ${lo} reps, vuelve a ${fmtKg(L.W)} y haz ${hi + 2} reps antes de subir.`);
+  } else if (firstLow) {
+    Object.assign(res, {
+      status: 'keep',
+      headline: `Mantén ${fmtKg(L.W)}`,
+      why: justIncreased
+        ? `Acabas de subir el peso y aún no llegas a ${lo} reps. Es normal: mantenlo hasta hacer ${lo} en todas las series.`
+        : `No llegaste a ${lo} reps en la primera serie. Mantén el peso y busca ${lo} en todas; si en 2 sesiones no lo logras, baja a ${fmtKg(roundTo(L.W - step, step))}.`,
+      suggestW: L.W,
+      targetReps: L.reps.map((r) => Math.max(lo, Math.min(hi, r + 1))),
+    });
+  } else {
+    const target = L.reps.map((r) => Math.min(hi, r + 1));
+    Object.assign(res, {
+      status: 'reps',
+      headline: `Mantén ${fmtKg(L.W)} y suma reps`,
+      why: `Hiciste ${L.reps.join(', ')}. Objetivo hoy: ${target.join(', ')}. Cuando llegues a ${hi} en todas, toca subir.`,
+      suggestW: L.W,
+      targetReps: target,
+    });
+  }
+
+  // Caída de repeticiones entre la primera y la última serie.
+  const drop = L.reps[0] - L.reps[L.reps.length - 1];
+  if (L.reps.length >= 3 && (drop >= 4 || L.reps[L.reps.length - 1] < L.reps[0] * 0.7)) {
+    res.tips.push(`Tus reps caen mucho de la 1.ª a la última serie (${L.reps[0]} → ${L.reps[L.reps.length - 1]}). Descansa más (2:30-3 min) en este ejercicio.`);
+  }
+  if (L.days > 10 && L.days <= 21) res.tips.push(`Hace ${Math.round(L.days)} días que no lo haces: si hoy cuesta más de lo normal, repite el peso.`);
+  if (isPR) res.tips.unshift('¡La última vez hiciste tu mejor marca en este ejercicio!');
+  return res;
+}
+
+const COACH_IC = {
+  up: '▲',
+  reps: '+1',
+  keep: '=',
+  deload: '▼',
+  back: '↺',
+  new: '★',
+};
+
+function coachHTML(en, ei) {
+  const a = analyzeExercise(en.exId, en.repsHint);
+  const started = en.sets.some((x) => x.done);
+  const canUse = a.suggestW != null && !started && !en.sets.every((x) => num(x.w) === a.suggestW);
+  return `
+    <div class="coach coach-${a.status}">
+      <span class="coach-ic" aria-hidden="true">${COACH_IC[a.status] || '•'}</span>
+      <div class="coach-txt">
+        <b>${h(a.headline)}</b>
+        <span class="small">${h(a.why)}</span>
+        ${a.tips.length ? `<span class="small coach-tip">${h(a.tips[0])}</span>` : ''}
+      </div>
+      ${canUse ? `<button class="btn small" data-action="coach-apply" data-ei="${ei}">Usar</button>` : ''}
+    </div>`;
+}
+
+function analysisHTML(exId) {
+  const a = analyzeExercise(exId);
+  if (a.status === 'new') return '';
+  const unit = state.settings.unit;
+  const trend =
+    a.trendPct != null
+      ? `<span class="delta ${a.trendPct > 0.5 ? 'up' : a.trendPct < -0.5 ? 'down' : 'same'}">${a.trendPct > 0.5 ? '▲' : a.trendPct < -0.5 ? '▼' : '='} ${fmtNum.format(Math.round(Math.abs(a.trendPct) * 10) / 10)} % en ${a.trendWeeks} ${a.trendWeeks === 1 ? 'semana' : 'semanas'}</span>`
+      : '';
+  return `
+    <div class="analysis">
+      <div class="an-head"><span class="status s-${a.tone}">${h(a.label)}</span>${trend}</div>
+      <p class="an-title">${h(a.headline)}</p>
+      <p class="small">${h(a.why)}</p>
+      ${a.tips.length ? `<ul class="an-tips">${a.tips.map((t) => `<li>${h(t)}</li>`).join('')}</ul>` : ''}
+      <div class="an-facts">
+        ${a.e1 ? `<div><b>${fmtNum.format(Math.round(a.e1 * 2) / 2)}</b><span>1RM estimado (${unit})</span></div>` : ''}
+        <div><b>${a.range[0]}-${a.range[1]}</b><span>tu rango de reps</span></div>
+        <div><b>${a.sessions}</b><span>${a.sessions === 1 ? 'sesión' : 'sesiones'}</span></div>
+      </div>
+    </div>`;
+}
+
 function progressHTML(exId) {
   const hist = exerciseHistory(exId);
   if (!hist.length) return '<p class="muted">Todavía no lo has registrado en un entrenamiento.</p>';
@@ -654,6 +909,7 @@ function progressHTML(exId) {
   const best = Math.max(...hist.map((x) => x.best));
   const chrono = hist.slice(0, 12).reverse().map((x) => x.best);
   return `
+    ${analysisHTML(exId)}
     <div class="progress">
       <div class="pr">
         ${best ? `<span class="big">${fmtNum.format(best)} <small>${unit}</small></span><span class="muted small">tu mejor peso</span>` : `<span class="big">${hist.length}</span><span class="muted small">sesiones</span>`}
@@ -666,7 +922,7 @@ function progressHTML(exId) {
     </div>
     <ul class="hist-mini">
       ${hist
-        .slice(0, 3)
+        .slice(0, 5)
         .map((x) => `<li><span class="muted">${relDate(x.date)}</span> ${h(setsText(x.sets))}</li>`)
         .join('')}
     </ul>`;
@@ -1150,8 +1406,27 @@ function extraSetsHTML(en, ei) {
   return `<p class="muted small entry-note">${h(en.target)}. ${tip}</p><div class="sets">${rows}</div>`;
 }
 
+const entryDone = (en) => en.sets.length > 0 && en.sets.every((x) => x.done);
+
+// Ejercicio terminado: se muestra en una sola línea. Al tocarlo se vuelve a abrir.
+function collapsedHTML(en, ei) {
+  const done = en.sets.filter((x) => x.done);
+  return `
+    <li class="card entry collapsed" style="--cat:${catColor(en.kind === 'stretch' ? 'Estiramiento' : en.kind ? 'Cardio' : exCat(en.exId))}">
+      <button class="entry-mini" data-action="expand-entry" data-ei="${ei}" aria-expanded="false" aria-label="Abrir ${h(en.name)}">
+        <span class="mini-check">${ICON.check}</span>
+        <span class="mini-txt"><b>${h(en.name)}</b><span class="muted small">${h(setsText(done, en.kind))}</span></span>
+        <span class="mini-chev">${ICON.down}</span>
+      </button>
+    </li>`;
+}
+
 function entryHTML(en, ei) {
   const unit = state.settings.unit;
+  if (en.collapsed && entryDone(en)) return collapsedHTML(en, ei);
+  const minimize = entryDone(en)
+    ? `<button class="btn ghost small" data-action="collapse-entry" data-ei="${ei}">Minimizar</button>`
+    : '';
   if (en.kind) {
     return `
     <li class="card entry extra-entry" style="--cat:${catColor(en.kind === 'stretch' ? 'Estiramiento' : 'Cardio')}">
@@ -1167,6 +1442,7 @@ function entryHTML(en, ei) {
       </div>
       ${extraSetsHTML(en, ei)}
       ${howToHTML(en, ei)}
+      ${minimize ? `<div class="entry-foot">${minimize}</div>` : ''}
     </li>`;
   }
   const prev = lastEntryFor(en.exId);
@@ -1188,6 +1464,7 @@ function entryHTML(en, ei) {
       ]
         .filter(Boolean)
         .join('. ')}</p>
+      ${coachHTML(en, ei)}
       <div class="entry-tools"><button class="alt-btn" data-action="alts" data-ei="${ei}">${ICON.swap}Ejercicios alternos</button></div>
       <div class="sets">
         <div class="set-row head"><span>Serie</span><span>${unit}</span><span>Reps</span><span></span></div>
@@ -1197,8 +1474,8 @@ function entryHTML(en, ei) {
             return `
           <div class="set-row ${s.done ? 'done' : ''}">
             <span class="set-n">${si + 1}</span>
-            <input type="number" inputmode="decimal" step="any" min="0" data-ei="${ei}" data-si="${si}" data-f="w" value="${h(s.w)}" placeholder="${h(p.w ?? '')}" aria-label="Peso de la serie ${si + 1}">
-            <input type="number" inputmode="numeric" min="0" data-ei="${ei}" data-si="${si}" data-f="r" value="${h(s.r)}" placeholder="${h(p.r ?? en.repsHint ?? '')}" aria-label="Repeticiones de la serie ${si + 1}">
+            <input type="number" inputmode="decimal" step="any" min="0" data-ei="${ei}" data-si="${si}" data-f="w" class="${s.wAuto && !s.done ? 'auto' : ''}" value="${h(s.w)}" placeholder="${h(p.w ?? '')}" aria-label="Peso de la serie ${si + 1}">
+            <input type="number" inputmode="numeric" min="0" data-ei="${ei}" data-si="${si}" data-f="r" value="${h(s.r)}" placeholder="${h((en.targetReps && (en.targetReps[si] ?? en.targetReps[en.targetReps.length - 1])) ?? p.r ?? en.repsHint ?? '')}" aria-label="Repeticiones de la serie ${si + 1}">
             <button class="plate" data-action="toggle-set" data-ei="${ei}" data-si="${si}" aria-pressed="${!!s.done}" aria-label="Serie ${si + 1} hecha">${ICON.check}</button>
           </div>`;
           })
@@ -1207,6 +1484,7 @@ function entryHTML(en, ei) {
       ${howToHTML(en, ei)}
       <div class="entry-foot">
         <button class="btn ghost small" data-action="add-set" data-ei="${ei}">Añadir serie</button>
+        ${minimize}
         ${en.sets.length > 1 ? `<button class="btn ghost small" data-action="remove-set" data-ei="${ei}">Quitar la última</button>` : ''}
       </div>
     </li>`;
@@ -1269,6 +1547,101 @@ function renderWorkout() {
       </div>
       <button class="btn link danger" data-action="discard-workout">Descartar entrenamiento</button>
     </section>`;
+}
+
+/* ---------- avance automático y peso repetido ---------- */
+
+// Copia el peso a las series siguientes que siguen vacías o que se llenaron solas.
+// Se detiene en la primera serie hecha o con un peso que escribiste a mano:
+// desde ahí manda ese peso.
+function spreadWeight(en, si, ei) {
+  const w = en.sets[si].w;
+  for (let j = si + 1; j < en.sets.length; j++) {
+    const o = en.sets[j];
+    if (o.done || !(o.w === '' || o.w == null || o.wAuto)) break;
+    o.w = w;
+    o.wAuto = w !== '' && w != null;
+    const inp = $(`input[data-ei="${ei}"][data-si="${j}"][data-f="w"]`);
+    if (inp) {
+      inp.value = w ?? '';
+      inp.classList.toggle('auto', o.wAuto);
+    }
+  }
+}
+
+// El siguiente ejercicio sin terminar: primero los de abajo y luego los de arriba.
+function nextOpenEntry(a, from) {
+  const n = a.entries.length;
+  for (let k = 1; k < n; k++) {
+    const i = (from + k) % n;
+    if (!entryDone(a.entries[i]) && !(a.entries[i].kind === 'cardio' && i < from)) return i;
+  }
+  return -1;
+}
+
+// ¿Terminaste todo? Cuentan las series de fuerza, los estiramientos y el cardio
+// de rendimiento. El calentamiento no hace falta marcarlo.
+function workoutComplete(a) {
+  const main = a.entries.filter((e) => e.kind !== 'cardio');
+  return main.some((e) => !e.kind) && main.every(entryDone);
+}
+
+let celebrateAfterRest = false;
+
+function maybeCelebrate() {
+  const a = state.active;
+  if (!a || a.celebrated || !workoutComplete(a)) return;
+  a.celebrated = true;
+  saveActive();
+  if (restEnd > Date.now()) celebrateAfterRest = true; // primero termina el estiramiento o la ronda
+  else setTimeout(celebrate, 350);
+}
+
+function cheer() {
+  if (wantsSound()) {
+    ensureAudio();
+    [523, 659, 784, 1047].forEach((f, i) => beep(f, 0.16, i * 0.12, 0.22));
+    beep(1319, 0.45, 0.52, 0.22);
+  }
+  if (wantsVibe() && navigator.vibrate) navigator.vibrate([120, 60, 120, 60, 300]);
+}
+
+function celebrate() {
+  const a = state.active;
+  if (!a) return;
+  const strength = a.entries.filter((e) => !e.kind);
+  const sets = strength.reduce((n, e) => n + e.sets.filter((x) => x.done).length, 0);
+  const volume = strength.reduce((n, e) => n + e.sets.filter((x) => x.done).reduce((m, x) => m + (num(x.w) || 0) * (num(x.r) || 0), 0), 0);
+  const mins = Math.round((Date.now() - new Date(a.startedAt).getTime()) / 60000);
+  cheer();
+  sheet(`
+    <div class="celebrate" style="--cele-img:url('${h(splashImg())}')">
+      <button class="icon-btn cele-x" data-action="close-sheet" aria-label="Cerrar">${ICON.x}</button>
+      <div class="cele-badge" aria-hidden="true">${ICON.trophy}</div>
+      <h2>¡Bien hecho, inge!</h2>
+      <p>Terminaste todos los ejercicios de hoy.</p>
+      <div class="cele-stats">
+        <div><b>${strength.length}</b><span>ejercicios</span></div>
+        <div><b>${sets}</b><span>series</span></div>
+        <div><b>${fmtNum.format(Math.round(volume))}</b><span>${h(state.settings.unit)} movidos</span></div>
+        <div><b>${mins}</b><span>minutos</span></div>
+      </div>
+      <div class="actions">
+        <button class="btn primary wide" data-action="cele-finish">Terminar y guardar</button>
+        <button class="btn wide" data-action="close-sheet">Seguir entrenando</button>
+      </div>
+    </div>`);
+}
+
+function scrollToEntry(i) {
+  requestAnimationFrame(() => {
+    const li = $$('.workout .stack > li')[i];
+    if (!li) return;
+    // Debajo del encabezado fijo (nombre de la rutina y reloj).
+    const head = $('.workout .view-head');
+    const top = li.getBoundingClientRect().top + window.scrollY - (head ? head.getBoundingClientRect().bottom : 0) - 10;
+    window.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
+  });
 }
 
 let ticker;
@@ -1377,6 +1750,10 @@ function tickRest() {
     $('#rest').classList.add('over');
     // Si el celular tuvo la app en pausa mucho rato, no sonar con retraso.
     if (ms > -10000) playAlarm();
+    if (celebrateAfterRest) {
+      celebrateAfterRest = false;
+      setTimeout(celebrate, 1200);
+    }
     const end = restEnd;
     setTimeout(() => {
       if (restEnd === end) $('#rest').hidden = true;
@@ -1407,6 +1784,10 @@ function stopRest() {
   clearInterval(restTimer);
   restEnd = 0;
   $('#rest').hidden = true;
+  if (celebrateAfterRest) {
+    celebrateAfterRest = false;
+    setTimeout(celebrate, 200);
+  }
 }
 
 // Mantener la pantalla encendida durante el entrenamiento (si el navegador lo permite).
@@ -1443,6 +1824,7 @@ async function finishWorkout() {
         : {
             exId: e.exId,
             name: e.name,
+            reps: e.repsHint || '',
             sets: e.sets.filter((s) => s.done).map((s) => ({ w: num(s.w) || 0, r: num(s.r) || 0 })),
           }
     )
@@ -1848,6 +2230,39 @@ function renderHistory() {
         }
       </div>
 
+      ${(() => {
+        const seen = new Map();
+        for (const ss of cur) for (const e of ss.entries) if (!e.kind && e.sets.length && !seen.has(e.exId)) seen.set(e.exId, e.name);
+        const rows = [...seen].slice(0, 10).map(([id, name]) => ({ id, name, a: analyzeExercise(id) }));
+        if (!rows.length) return '';
+        const count = (t) => rows.filter((r) => r.a.label === t).length;
+        return `
+      <h2 class="section">Tu progreso y siguiente paso</h2>
+      <div class="card">
+        <p class="small prog-sum">${[
+          [count('Progresando'), 'progresando', 'progresando', 'up'],
+          [count('Estable'), 'estable', 'estables', 'muted'],
+          [count('Estancado'), 'estancado', 'estancados', 'warn'],
+          [count('Bajando'), 'bajando', 'bajando', 'down'],
+        ]
+          .filter(([n]) => n)
+          .map(([n, one, many, tone]) => `<span class="status s-${tone}">${n} ${n === 1 ? one : many}</span>`)
+          .join(' ')}</p>
+        <ul class="next-steps">
+          ${rows
+            .map(
+              (r) => `
+            <li><button data-action="open-ex" data-id="${h(r.id)}">
+              <span class="ns-top"><span class="s-name">${h(r.name)}</span><span class="status s-${r.a.tone || 'muted'}">${h(r.a.label)}</span></span>
+              <span class="ns-next">${COACH_IC[r.a.status] || '•'} ${h(r.a.headline)}</span>
+            </button></li>`
+            )
+            .join('')}
+        </ul>
+        <p class="muted small">Toca un ejercicio para ver el análisis completo. La sugerencia también aparece en cada ejercicio cuando entrenas.</p>
+      </div>`;
+      })()}
+
       <h2 class="section">Entrenamientos</h2>
       ${[...groups]
         .map(
@@ -2124,6 +2539,164 @@ async function saveGoal(form) {
 
 /* ---------- ajustes ---------- */
 
+/* ---------- sincronización cifrada ---------- */
+
+// Vuelve a leer los datos después de recibir cambios de otro dispositivo.
+async function reloadData() {
+  const [exercises, routines, sessions, settings, weights] = await Promise.all([
+    db.all('exercises'),
+    db.all('routines'),
+    db.all('sessions'),
+    db.get('kv', 'settings'),
+    db.all('weights'),
+  ]);
+  setExercises(exercises);
+  state.routines = routines;
+  state.sessions = sessions.sort((a, b) => b.date.localeCompare(a.date));
+  state.weights = (weights || []).sort((a, b) => a.date.localeCompare(b.date));
+  state.settings = { ...DEFAULT_SETTINGS, ...(settings || {}) };
+  syncSplashPrefs();
+  applyTheme(state.settings.theme);
+  applyAppBg();
+  // No se redibuja si estás escribiendo en la pantalla: se verá al cambiar de pantalla.
+  const f = document.activeElement;
+  if (f && $('#main').contains(f) && /^(INPUT|TEXTAREA|SELECT)$/.test(f.tagName)) return;
+  render();
+}
+
+function syncStatus(kind, info) {
+  if (kind === 'error' && info) toast(info, 6000);
+  if (kind === 'done' && state.view === 'settings') updateSyncBox();
+}
+
+const fmtWhen = new Intl.DateTimeFormat('es', { dateStyle: 'medium', timeStyle: 'short' });
+
+async function updateSyncBox() {
+  const box = $('#sync-box');
+  if (!box) return;
+  const st = await vault.status();
+  if (!st.on) {
+    box.innerHTML = `
+      <p>Ten los mismos datos en todos tus dispositivos. Se cifran aquí, con tu contraseña, antes de salir del celular, y se guardan en un repositorio <b>privado</b> tuyo de GitHub. Nadie más puede leerlos, ni siquiera GitHub.</p>
+      <p class="muted small">La contraseña se pide una sola vez en cada dispositivo. Si la olvidas no hay forma de recuperar la copia de la nube.</p>
+      <div class="actions tight">
+        <button class="btn" data-action="sync-setup">Activar en este dispositivo</button>
+        <button class="btn" data-action="sync-link">Vincular con un código</button>
+      </div>
+      <button class="btn link" data-action="sync-help">Cómo crear el repositorio y el token</button>`;
+    return;
+  }
+  if (st.needsPassword) {
+    box.innerHTML = `
+      <p><b>La contraseña cambió en otro dispositivo.</b> Escríbela una vez aquí para seguir sincronizando.</p>
+      <div class="actions tight"><button class="btn primary" data-action="sync-unlock">Escribir contraseña</button></div>
+      <button class="btn link danger" data-action="sync-unlink">Desvincular este dispositivo</button>`;
+    return;
+  }
+  box.innerHTML = `
+    <p>Sincronización activa con <b>${h(st.repo)}</b>. Tus datos viajan cifrados.</p>
+    <p class="muted small">${st.lastSync ? `Última sincronización: ${h(fmtWhen.format(new Date(st.lastSync)))}.` : 'Aún no se ha sincronizado.'}${
+      st.lastError ? ` Último problema: ${h(st.lastError)}` : ''
+    }</p>
+    <div class="actions tight">
+      <button class="btn" data-action="sync-now">Sincronizar ahora</button>
+      <button class="btn" data-action="sync-code">Vincular otro dispositivo</button>
+      <button class="btn" data-action="sync-pass">Cambiar contraseña</button>
+      <button class="btn" data-action="sync-token">Actualizar token</button>
+    </div>
+    <button class="btn link danger" data-action="sync-unlink">Desvincular este dispositivo</button>`;
+}
+
+const pwField = (name, label, auto = 'new-password') =>
+  `<label class="field"><span>${label}</span><input name="${name}" type="password" required autocomplete="${auto}" autocapitalize="off" spellcheck="false" maxlength="200"></label>`;
+const tokenField = () =>
+  `<label class="field"><span>Token de GitHub</span><input name="token" type="password" required autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="300" placeholder="github_pat_…"></label>`;
+const formFoot = (label) => `<p class="form-error" role="alert" hidden></p><button class="btn primary wide" type="submit">${label}</button>`;
+
+function openSyncSetup() {
+  sheet(`
+    ${sheetHead('Activar sincronización')}
+    <form id="sync-setup-form" class="form" autocomplete="off">
+      <p class="muted small">Necesitas un repositorio privado y un token que solo tenga acceso a ese repositorio. <button type="button" class="btn link inline" data-action="sync-help">Ver cómo</button></p>
+      <label class="field"><span>Repositorio privado</span><input name="repo" required autocapitalize="off" spellcheck="false" maxlength="140" placeholder="usuario/serie-datos"></label>
+      ${tokenField()}
+      ${pwField('password', `Contraseña (mínimo ${vault.MIN_PW} caracteres)`)}
+      ${pwField('password2', 'Repite la contraseña')}
+      <p class="muted small">Si la nube ya tiene datos de Serie, escribe la contraseña que usaste allí.</p>
+      ${formFoot('Activar')}
+    </form>`);
+}
+
+function openSyncLink() {
+  sheet(`
+    ${sheetHead('Vincular este dispositivo')}
+    <form id="sync-link-form" class="form" autocomplete="off">
+      <p class="muted small">En el dispositivo donde ya está activa, entra a Ajustes → Vincular otro dispositivo, copia el código y pégalo aquí.</p>
+      <label class="field"><span>Código</span><textarea name="code" required rows="3" autocapitalize="off" spellcheck="false" placeholder="SERIE1.…"></textarea></label>
+      ${pwField('password', 'Contraseña', 'current-password')}
+      ${formFoot('Vincular')}
+    </form>`);
+}
+
+function openSyncHelp() {
+  sheet(`
+    ${sheetHead('Repositorio y token')}
+    <ol class="steps">
+      <li>En GitHub toca <b>+ → New repository</b>. Nombre: <b>serie-datos</b>. Marca <b>Private</b> y toca <b>Create repository</b>.</li>
+      <li>Ve a tu foto → <b>Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token</b>.</li>
+      <li>Nombre: <b>Serie</b>. En <b>Expiration</b> elige la fecha más lejana que te deje.</li>
+      <li>En <b>Repository access</b> elige <b>Only select repositories</b> y marca solo <b>serie-datos</b>.</li>
+      <li>En <b>Permissions → Repository permissions</b>, pon <b>Contents</b> en <b>Read and write</b>.</li>
+      <li>Toca <b>Generate token</b> y copia el token (empieza por <b>github_pat_</b>). Pégalo en Serie. No lo compartas con nadie.</li>
+    </ol>
+    <p class="muted small">El token solo puede tocar ese repositorio. Aunque alguien lo obtuviera, solo vería datos cifrados.</p>`);
+}
+
+let choiceResolve = null;
+// Este dispositivo y la nube tienen entrenamientos: tú decides cuáles se quedan.
+function chooseData(local, cloud) {
+  const pl = (k, one, many) => `${k} ${k === 1 ? one : many}`;
+  const n = (s) => `${pl((s.sessions || []).length, 'entrenamiento', 'entrenamientos')}, ${pl((s.weights || []).length, 'registro de peso', 'registros de peso')}`;
+  sheet(`
+    ${sheetHead('¿Qué datos conservar?')}
+    <p>Este dispositivo y la nube ya tienen datos distintos.</p>
+    <p><b>Nube:</b> ${n(cloud)}.<br><b>Este dispositivo:</b> ${n(local)}.</p>
+    <div class="actions">
+      <button class="btn primary wide" data-action="sync-choice" data-v="cloud">Usar los de la nube</button>
+      <button class="btn wide" data-action="sync-choice" data-v="local">Usar los de este dispositivo</button>
+    </div>
+    <p class="muted small">La opción que no elijas se reemplaza. Si tienes dudas, exporta antes una copia.</p>`);
+  return new Promise((resolve) => (choiceResolve = resolve));
+}
+
+async function syncForm(form, run, done) {
+  const btn = $('button[type="submit"]', form);
+  const err = $('.form-error', form);
+  const label = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = 'Verificando…';
+  err.hidden = true;
+  try {
+    const result = await run(Object.fromEntries(new FormData(form)));
+    $$('input, textarea', form).forEach((i) => (i.value = ''));
+    if ($('#sheet').open) await closeSheet();
+    if (result && result.error) toast(`Quedó activo, pero no se pudo sincronizar: ${result.error.message}`, 6000);
+    else toast(done, 4000);
+  } catch (e) {
+    const shown = $('.form-error', form);
+    if (shown && form.isConnected) {
+      shown.textContent = e.message || 'No se pudo completar.';
+      shown.hidden = false;
+      btn.disabled = false;
+      btn.textContent = label;
+    } else {
+      if ($('#sheet').open) await closeSheet();
+      toast(e.message || 'No se pudo completar.', 6000);
+    }
+  }
+  updateSyncBox();
+}
+
 function renderSettings() {
   const s = state.settings;
   const meta = state.catalogMeta;
@@ -2222,6 +2795,9 @@ function renderSettings() {
         <p>Vuelve a crear las ${MY_PLAN.length} rutinas con los ejercicios por defecto. Tus rutinas actuales se reemplazan; tu historial de entrenamientos se conserva.</p>
         <div class="actions tight"><button class="btn" data-action="reset-plan" ${state.exercises.length ? '' : 'disabled'}>Volver a crear mi plan</button></div>
       </div>
+
+      <h2 class="section">Sincronizar entre dispositivos</h2>
+      <div class="card" id="sync-box"><p class="muted">Cargando…</p></div>
 
       <h2 class="section">Tus datos</h2>
       <div class="card">
@@ -2684,28 +3260,28 @@ const actions = {
     openPicker('Añadir ejercicios', addToWorkout);
   },
   'toggle-set'(el) {
-    const en = state.active.entries[Number(el.dataset.ei)];
+    const ei = Number(el.dataset.ei);
+    const a = state.active;
+    const en = a.entries[ei];
     const s = en.sets[Number(el.dataset.si)];
-    if (en.kind) {
-      if (s.done) {
-        s.done = false;
-      } else {
-        s.done = true;
-        if (en.kind === 'cardio') {
-          const inp = $('input', el.closest('.set-row'));
-          s.min = s.min !== '' && s.min != null ? num(s.min) : num(inp.placeholder) || 8;
-        } else if (en.kind === 'stretch') {
-          startRest(s.secs || 30, { label: 'Mantén el estiramiento', endLabel: 'Estiramiento listo' });
-        } else {
-          startRest(30, { label: '¡Fuerte!', next: { secs: 60, label: 'Suave' }, endLabel: 'Ronda terminada' });
-        }
-      }
+    if (s.done) {
+      s.done = false;
+      a.celebrated = false;
       saveActive();
       render();
       return;
     }
-    if (s.done) {
-      s.done = false;
+    let restOpts = null; // descanso normal entre series de fuerza
+    if (en.kind) {
+      s.done = true;
+      if (en.kind === 'cardio') {
+        const inp = $('input', el.closest('.set-row'));
+        s.min = s.min !== '' && s.min != null ? num(s.min) : num(inp.placeholder) || 8;
+      } else if (en.kind === 'stretch') {
+        startRest(s.secs || 30, { label: 'Mantén el estiramiento', endLabel: 'Estiramiento listo' });
+      } else {
+        startRest(30, { label: '¡Fuerte!', next: { secs: 60, label: 'Suave' }, endLabel: 'Ronda terminada' });
+      }
     } else {
       const row = el.closest('.set-row');
       const [wIn, rIn] = $$('input', row);
@@ -2717,12 +3293,64 @@ const actions = {
         return;
       }
       s.w = Number.isFinite(w) ? w : '';
+      s.wAuto = false;
       s.r = r;
       s.done = true;
-      startRest();
+      spreadWeight(en, Number(el.dataset.si), ei);
+      restOpts = {};
     }
+    // Ejercicio terminado: se minimiza y se abre el siguiente (el descanso se respeta).
+    let next = -1;
+    if (entryDone(en)) {
+      en.collapsed = true;
+      next = nextOpenEntry(a, ei);
+      if (next >= 0) {
+        a.entries[next].collapsed = false;
+        if (restOpts) {
+          const nx = a.entries[next].name;
+          restOpts = { label: `Sigue: ${nx}`, endLabel: `¡A por ${nx}!` };
+        }
+      }
+    }
+    const finished = workoutComplete(a) && !a.celebrated;
+    if (restOpts && !finished) startRest(undefined, restOpts);
+    else if (restOpts && finished) stopRest();
     saveActive();
     render();
+    if (next >= 0) scrollToEntry(next);
+    maybeCelebrate();
+  },
+  'coach-apply'(el) {
+    const ei = Number(el.dataset.ei);
+    const en = state.active.entries[ei];
+    const a = analyzeExercise(en.exId, en.repsHint);
+    if (a.suggestW == null) return;
+    for (const x of en.sets) {
+      if (x.done) continue;
+      x.w = a.suggestW;
+      x.wAuto = true;
+    }
+    if (en.sets[0] && !en.sets[0].done) en.sets[0].wAuto = false;
+    en.targetReps = a.targetReps || null;
+    saveActive();
+    render();
+    toast(`Peso de hoy: ${fmtKg(a.suggestW)}. Puedes cambiarlo en cualquier serie.`);
+  },
+  'expand-entry'(el) {
+    const en = state.active.entries[Number(el.dataset.ei)];
+    en.collapsed = false;
+    saveActive();
+    render();
+  },
+  'collapse-entry'(el) {
+    const en = state.active.entries[Number(el.dataset.ei)];
+    en.collapsed = true;
+    saveActive();
+    render();
+  },
+  async 'cele-finish'() {
+    await closeSheet();
+    finishWorkout();
   },
   'w-period'(el) {
     state.wPeriod = el.dataset.p;
@@ -2765,7 +3393,9 @@ const actions = {
   'add-set'(el) {
     const en = state.active.entries[Number(el.dataset.ei)];
     const last = en.sets[en.sets.length - 1] || {};
-    en.sets.push({ w: last.w ?? '', r: '', done: false });
+    en.sets.push({ w: last.w ?? '', wAuto: last.w !== '' && last.w != null, r: '', done: false });
+    en.collapsed = false;
+    state.active.celebrated = false;
     saveActive();
     render();
   },
@@ -2808,6 +3438,82 @@ const actions = {
     render();
   },
   'custom-ex': openCustomExercise,
+  'sync-setup': openSyncSetup,
+  'sync-link': openSyncLink,
+  'sync-help': openSyncHelp,
+  'sync-choice'(el) {
+    const r = choiceResolve;
+    choiceResolve = null;
+    $('#sheet .sheet-body').innerHTML = `${sheetHead('Sincronizando')}<p>Un momento…</p>`;
+    if (r) r(el.dataset.v);
+  },
+  async 'sync-now'(el) {
+    el.disabled = true;
+    el.textContent = 'Sincronizando…';
+    const r = await vault.sync({ quiet: false });
+    if (r && r.ok) toast(r.changedLocal ? 'Sincronizado. Llegaron cambios de otro dispositivo.' : 'Sincronizado.');
+    else if (r && r.needsPassword) toast('La contraseña cambió en otro dispositivo. Escríbela en Ajustes.', 5000);
+    updateSyncBox();
+  },
+  async 'sync-code'() {
+    let code;
+    try {
+      code = await vault.linkCode();
+    } catch (e) {
+      toast(e.message);
+      return;
+    }
+    sheet(`
+      ${sheetHead('Vincular otro dispositivo')}
+      <p>En el otro dispositivo abre Serie → Ajustes → <b>Vincular con un código</b>, pega este código y escribe tu contraseña.</p>
+      <textarea class="code-box" readonly rows="4">${h(code)}</textarea>
+      <div class="actions"><button class="btn primary wide" data-action="copy-code">Copiar código</button></div>
+      <p class="muted small">El código va cifrado con tu contraseña: sin ella no sirve. Aun así, envíatelo solo a ti mismo.</p>`);
+  },
+  async 'copy-code'() {
+    const t = $('#sheet .code-box');
+    try {
+      await navigator.clipboard.writeText(t.value);
+      toast('Código copiado.');
+    } catch {
+      t.select();
+      toast('Mantén presionado el código y elige Copiar.');
+    }
+  },
+  'sync-unlock'() {
+    sheet(`
+      ${sheetHead('Escribe tu contraseña')}
+      <form id="sync-unlock-form" class="form">
+        ${pwField('password', 'Contraseña actual', 'current-password')}
+        ${formFoot('Continuar')}
+      </form>`);
+  },
+  'sync-pass'() {
+    sheet(`
+      ${sheetHead('Cambiar contraseña')}
+      <form id="sync-pass-form" class="form">
+        ${pwField('current', 'Contraseña actual', 'current-password')}
+        ${pwField('password', `Nueva contraseña (mínimo ${vault.MIN_PW} caracteres)`)}
+        ${pwField('password2', 'Repite la nueva contraseña')}
+        <p class="muted small">Tus otros dispositivos te pedirán la nueva contraseña una vez.</p>
+        ${formFoot('Cambiar contraseña')}
+      </form>`);
+  },
+  'sync-token'() {
+    sheet(`
+      ${sheetHead('Actualizar token')}
+      <form id="sync-token-form" class="form" autocomplete="off">
+        <p class="muted small">Úsalo si el token venció. Crea uno nuevo con los mismos permisos. <button type="button" class="btn link inline" data-action="sync-help">Ver cómo</button></p>
+        ${tokenField()}
+        ${formFoot('Guardar token')}
+      </form>`);
+  },
+  async 'sync-unlink'() {
+    if (!(await ask('Este dispositivo dejará de sincronizar. Tus datos se quedan aquí y en la nube. Para volver a vincularlo necesitarás un código y tu contraseña.', 'Desvincular'))) return;
+    await vault.unlinkDevice();
+    updateSyncBox();
+    toast('Dispositivo desvinculado.');
+  },
   async 'reset-plan'(el) {
     if (state.active) {
       toast('Termina o descarta el entrenamiento en curso antes de cambiar el plan.');
@@ -2967,8 +3673,16 @@ function bindEvents() {
     } else if (t.dataset.edit) {
       state.editing.items[Number(t.dataset.i)][t.dataset.edit] = t.value;
     } else if (t.dataset.f && state.active) {
-      const s = state.active.entries[Number(t.dataset.ei)].sets[Number(t.dataset.si)];
+      const ei = Number(t.dataset.ei);
+      const si = Number(t.dataset.si);
+      const en = state.active.entries[ei];
+      const s = en.sets[si];
       s[t.dataset.f] = t.value;
+      if (t.dataset.f === 'w' && !en.kind) {
+        s.wAuto = false; // lo escribiste tú
+        t.classList.remove('auto');
+        spreadWeight(en, si, ei);
+      }
       saveActive(true);
     }
   });
@@ -3049,12 +3763,28 @@ function bindEvents() {
       ev.preventDefault();
       createCustomExercise(ev.target);
     }
+    const syncForms = {
+      'sync-setup-form': [(d) => vault.setup(d), 'Sincronización activada.'],
+      'sync-link-form': [(d) => vault.link(d), 'Dispositivo vinculado. Tus datos ya están aquí.'],
+      'sync-unlock-form': [(d) => vault.unlock(d.password), 'Listo. La sincronización sigue activa.'],
+      'sync-pass-form': [(d) => vault.changePassword(d), 'Contraseña cambiada.'],
+      'sync-token-form': [(d) => vault.updateToken(d.token), 'Token actualizado.'],
+    };
+    const sf = syncForms[ev.target.id];
+    if (sf) {
+      ev.preventDefault();
+      syncForm(ev.target, sf[0], sf[1]);
+    }
   });
 
   // Hoja inferior: el botón "atrás" de Android la cierra.
   const dlg = $('#sheet');
   dlg.addEventListener('close', () => {
     if (dlg.open) return; // se volvió a abrir con otro contenido
+    if (choiceResolve) {
+      choiceResolve('cancel');
+      choiceResolve = null;
+    }
     if (history.state && history.state.sheet) history.back();
     endPick();
   });
@@ -3085,6 +3815,7 @@ const ICON = {
   down: svg('<path d="M6 10l6 6 6-6"/>'),
   x: svg('<path d="M6 6l12 12M18 6L6 18"/>'),
   check: svg('<path d="M5 12.5l4.5 4.5L19 7.5"/>'),
+  trophy: svg('<path d="M8 4h8v5a4 4 0 0 1-8 0V4z"/><path d="M8 6H5a3 3 0 0 0 3 4M16 6h3a3 3 0 0 1-3 4M12 13v4M8.5 20h7M10 17h4"/>'),
   swap: svg('<path d="M7 7h12l-3-3M17 17H5l3 3"/>'),
   camera: svg('<path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/>'),
 };
