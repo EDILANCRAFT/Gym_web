@@ -1482,7 +1482,7 @@ function entryHTML(en, ei) {
             return `
           <div class="set-row ${s.done ? 'done' : ''}">
             <span class="set-n">${si + 1}</span>
-            <input type="number" inputmode="decimal" step="any" min="0" data-ei="${ei}" data-si="${si}" data-f="w" class="${s.wAuto && !s.done ? 'auto' : ''}" value="${h(s.w)}" placeholder="${h(p.w ?? '')}" aria-label="Peso de la serie ${si + 1}">
+            <input type="text" inputmode="decimal" autocomplete="off" enterkeyhint="next" data-ei="${ei}" data-si="${si}" data-f="w" class="${s.wAuto && !s.done ? 'auto' : ''}" value="${h(s.w)}" placeholder="${h(p.w ?? '')}" aria-label="Peso de la serie ${si + 1}">
             <input type="number" inputmode="numeric" min="0" data-ei="${ei}" data-si="${si}" data-f="r" value="${h(s.r)}" placeholder="${h((en.targetReps && (en.targetReps[si] ?? en.targetReps[en.targetReps.length - 1])) ?? p.r ?? en.repsHint ?? '')}" aria-label="Repeticiones de la serie ${si + 1}">
             <button class="plate" data-action="toggle-set" data-ei="${ei}" data-si="${si}" aria-pressed="${!!s.done}" aria-label="Serie ${si + 1} hecha">${ICON.check}</button>
           </div>`;
@@ -2447,7 +2447,7 @@ function renderWeight() {
       <form class="card w-form" id="w-form">
         <div class="w-inputs">
           <label class="field"><span>Peso (${unit})</span>
-            <input id="w-input" type="number" inputmode="decimal" step="0.1" min="20" max="400" placeholder="${last ? fmtW(last.kg) : unit === 'lb' ? '160' : '72'}" value="${todayEntry ? fmtW(todayEntry.kg).replace(',', '.') : ''}" required></label>
+            <input id="w-input" type="text" inputmode="decimal" autocomplete="off" placeholder="${last ? fmtW(last.kg) : unit === 'lb' ? '160' : '72'}" value="${todayEntry ? fmtW(todayEntry.kg).replace(',', '.') : ''}" required></label>
           <label class="field"><span>Fecha</span><input id="w-date" type="date" value="${today}" max="${today}" required></label>
         </div>
         <button class="btn primary wide" type="submit">${todayEntry ? 'Actualizar el peso de hoy' : 'Guardar peso'}</button>
@@ -2476,7 +2476,7 @@ function renderWeight() {
       <h2 class="section">Meta</h2>
       <form class="card w-goal" id="w-goal-form">
         <label class="field"><span>Peso objetivo (${unit}, opcional)</span>
-          <input id="w-goal" type="number" inputmode="decimal" step="0.1" min="20" max="400" value="${goal ? fmtW(goal).replace(',', '.') : ''}" placeholder="Sin meta"></label>
+          <input id="w-goal" type="text" inputmode="decimal" autocomplete="off" value="${goal ? fmtW(goal).replace(',', '.') : ''}" placeholder="Sin meta"></label>
         <button class="btn" type="submit">Guardar meta</button>
         ${
           goal && avgNow
@@ -2954,6 +2954,23 @@ async function exportData() {
     }
     return;
   }
+  // En iPhone las descargas desde la app instalada no funcionan bien: se usa el menú Compartir.
+  if (isIOS() && typeof File === 'function' && navigator.canShare) {
+    const file = new File([json], fileName, { type: 'application/json' });
+    if (navigator.canShare({ files: [file] })) {
+      pendingShare = file;
+      try {
+        await shareBackup();
+      } catch (err) {
+        // Safari a veces pide un segundo toque para abrir el menú Compartir.
+        sheet(`
+          ${sheetHead('Copia lista')}
+          <p>Toca el botón y elige <b>Guardar en Archivos</b> (o envíatela por correo o WhatsApp).</p>
+          <div class="actions"><button class="btn primary wide" data-action="share-backup">Guardar copia</button></div>`);
+      }
+      return;
+    }
+  }
   const blob = new Blob([json], { type: 'application/json' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
@@ -2963,6 +2980,23 @@ async function exportData() {
   a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 2000);
   toast('Copia exportada. Búscala en Descargas.');
+}
+
+const isIOS = () => /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+let pendingShare = null;
+async function shareBackup() {
+  if (!pendingShare) return;
+  try {
+    await navigator.share({ files: [pendingShare], title: 'Copia de GYM' });
+    pendingShare = null;
+    toast('Copia lista. Si elegiste «Guardar en Archivos», está en la app Archivos.', 5000);
+  } catch (err) {
+    if (err && err.name === 'AbortError') {
+      pendingShare = null;
+      return;
+    }
+    throw err;
+  }
 }
 
 async function importData(file) {
@@ -3327,6 +3361,14 @@ const actions = {
     render();
     if (next >= 0) scrollToEntry(next);
     maybeCelebrate();
+  },
+  async 'share-backup'() {
+    try {
+      await shareBackup();
+      if ($('#sheet').open) closeSheet();
+    } catch (err) {
+      toast(`No se pudo compartir la copia (${err.message}).`, 5000);
+    }
   },
   'coach-apply'(el) {
     const ei = Number(el.dataset.ei);

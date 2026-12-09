@@ -2,7 +2,7 @@
 // Cuando cambies cualquier archivo, sube el número de VERSION para que
 // los celulares descarguen la versión nueva.
 
-const VERSION = 'serie-v17';
+const VERSION = 'serie-v18';
 const IMG_CACHE = 'serie-img';
 const IMG_MAX = 400;
 
@@ -16,6 +16,7 @@ const SHELL = [
   './js/vault.js',
   './manifest.webmanifest',
   './icons/icon-192.png',
+  './icons/apple-touch-icon.png',
   './icons/icon-512.png',
   './icons/carga.jpg',
   './icons/fondo-gym.jpg',
