@@ -2,7 +2,7 @@
 // Cuando cambies cualquier archivo, sube el número de VERSION para que
 // los celulares descarguen la versión nueva.
 
-const VERSION = 'serie-v15';
+const VERSION = 'serie-v17';
 const IMG_CACHE = 'serie-img';
 const IMG_MAX = 400;
 
@@ -17,8 +17,8 @@ const SHELL = [
   './manifest.webmanifest',
   './icons/icon-192.png',
   './icons/icon-512.png',
-  './icons/splash.jpg',
-  './icons/fondo.jpg',
+  './icons/carga.jpg',
+  './icons/fondo-gym.jpg',
 ];
 
 // En la APK (sw.js?native=1) solo se guardan imágenes: la app ya viene instalada

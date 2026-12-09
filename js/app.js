@@ -69,7 +69,7 @@ function cacheImages(exIds) {
 const DEFAULT_SETTINGS = { unit: 'kg', rest: 120, theme: 'dark', alarm: 'both', restV2: true, splash: true, greet: '', bg: 'medium' };
 
 // Imagen de la bienvenida: la tuya si la cambiaste; si no, la original.
-const SPLASH_DEFAULT = 'icons/splash.jpg';
+const SPLASH_DEFAULT = 'icons/carga.jpg';
 const splashImg = () => state.settings.splashImg || SPLASH_DEFAULT;
 function syncSplashPrefs() {
   try {
@@ -82,11 +82,19 @@ function syncSplashPrefs() {
 
 // Fondo de la app: imagen original o la tuya, con su intensidad.
 const BG_OPACITY = { soft: 0.12, medium: 0.2, strong: 0.32 };
+const BG_OPACITY_DARK = { soft: 0.32, medium: 0.5, strong: 0.75 }; // la imagen original es oscura
+function bgOpacity(level) {
+  const root = document.documentElement;
+  const dark = root.dataset.theme === 'dark' || (!root.dataset.theme && matchMedia('(prefers-color-scheme: dark)').matches);
+  const table = dark && !state.settings.bgImg ? BG_OPACITY_DARK : BG_OPACITY;
+  return table[level] ?? 0;
+}
 function applyAppBg() {
   const root = document.documentElement;
   root.dataset.bg = state.settings.bg || 'medium';
   if (state.settings.bgImg) root.style.setProperty('--app-bg-img', `url("${state.settings.bgImg}")`);
   else root.style.removeProperty('--app-bg-img');
+  root.toggleAttribute('data-bg-custom', !!state.settings.bgImg);
   try {
     localStorage.setItem('serie-bg', root.dataset.bg);
   } catch {}
@@ -2742,7 +2750,7 @@ function renderSettings() {
 
       <h2 class="section">Fondo de la app</h2>
       <div class="card settings">
-        <div class="bg-prev"><i style="opacity:${BG_OPACITY[s.bg || 'medium'] ?? 0}"></i><span>Así se ve detrás de tus rutinas</span></div>
+        <div class="bg-prev"><i style="opacity:${bgOpacity(s.bg || 'medium')}"></i><span>Así se ve detrás de tus rutinas</span></div>
         <label class="row"><span>Fondo</span>
           <select data-setting="bg">
             <option value="soft" ${s.bg === 'soft' ? 'selected' : ''}>Suave</option>
@@ -3701,7 +3709,7 @@ function bindEvents() {
       if (key === 'bg') {
         applyAppBg();
         const prev = $('.bg-prev i');
-        if (prev) prev.style.opacity = BG_OPACITY[t.value] ?? 0;
+        if (prev) prev.style.opacity = bgOpacity(t.value);
       }
       if (t.dataset.setting === 'theme') applyTheme(t.value);
       await db.put('kv', state.settings, 'settings');
