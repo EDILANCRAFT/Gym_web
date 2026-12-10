@@ -66,7 +66,21 @@ function cacheImages(exIds) {
 
 /* ---------- estado ---------- */
 
-const DEFAULT_SETTINGS = { unit: 'kg', rest: 120, theme: 'dark', alarm: 'both', restV2: true, splash: true, greet: '', bg: 'medium' };
+const DEFAULT_SETTINGS = { unit: 'kg', rest: 120, theme: 'dark', alarm: 'both', restV2: true, splash: true, greet: '', bg: 'medium', bgAlarm: 'soft', bgAlarmV2: true };
+
+// La bienvenida y el fondo son fijos: siempre los originales de la app.
+function fixedLook(st) {
+  // La alarma en segundo plano ahora no pausa la música por defecto.
+  if (!st.bgAlarmV2) {
+    st.bgAlarm = 'soft';
+    st.bgAlarmV2 = true;
+  }
+  delete st.bgImg;
+  delete st.splashImg;
+  st.bg = 'medium';
+  st.splash = true;
+  return st;
+}
 
 // Imagen de la bienvenida: la tuya si la cambiaste; si no, la original.
 const SPLASH_DEFAULT = 'icons/carga.jpg';
@@ -138,6 +152,7 @@ const state = {
   listLimit: 50,
   pick: null,
   downloading: null,
+  routineOpen: {}, // rutinas abiertas o cerradas en Entrenar (solo mientras la app está abierta)
 };
 
 function setExercises(list) {
@@ -165,7 +180,7 @@ async function init() {
   state.routines = routines;
   state.weights = ((await db.all('weights')) || []).sort((a, b) => a.date.localeCompare(b.date));
   state.sessions = sessions.sort((a, b) => b.date.localeCompare(a.date));
-  state.settings = { ...DEFAULT_SETTINGS, ...(settings || {}) };
+  state.settings = fixedLook({ ...DEFAULT_SETTINGS, ...(settings || {}) });
   syncSplashPrefs();
   if (settings && !settings.restV2) {
     // El descanso por defecto pasó de 1:30 a 2:00.
@@ -192,6 +207,12 @@ async function init() {
     // solo guarda las imágenes de los ejercicios para verlas sin internet.
     const native = !!(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform());
     navigator.serviceWorker.register(native ? './sw.js?native=1' : './sw.js').catch(() => {});
+    navigator.serviceWorker.addEventListener('message', (ev) => {
+      if (ev.data && ev.data.type === 'gym-skip-rest' && restEnd) {
+        stopRest();
+        toast('Descanso omitido desde la notificación.');
+      }
+    });
   }
 }
 
@@ -313,11 +334,22 @@ function dominantCat(items) {
 function routineCard(r, isNext = false) {
   const last = state.sessions.find((s) => s.routineId === r.id);
   const names = r.items.map(itemName);
+  // La rutina que toca hoy se ve abierta; las demás solo con su nombre (tócalas para abrirlas).
+  const open = state.routineOpen[r.id] ?? isNext;
+  const fold = (up) => `
+        <button class="routine-fold" data-action="toggle-routine" data-id="${r.id}" aria-expanded="${up}">
+          <h2>${h(r.name)}</h2><span class="fold-chev" aria-hidden="true">${up ? ICON.up : ICON.down}</span>
+        </button>`;
+  if (!open) {
+    return `
+    <article class="card routine folded ${isNext ? 'next' : ''}" style="--cat:${catColor(dominantCat(r.items))}">
+      ${isNext ? '<span class="pill">Te toca hoy</span>' : ''}${fold(false)}
+    </article>`;
+  }
   return `
     <article class="card routine ${isNext ? 'next' : ''}" style="--cat:${catColor(dominantCat(r.items))}">
       <div class="routine-body">
-        ${isNext ? '<span class="pill">Te toca hoy</span>' : ''}
-        <h2>${h(r.name)}</h2>
+        ${isNext ? '<span class="pill">Te toca hoy</span>' : ''}${fold(true)}
         <p class="muted">${r.items.length} ${r.items.length === 1 ? 'ejercicio' : 'ejercicios'}${last ? `, la hiciste ${relDate(last.date)}` : ''}</p>
         ${names.length ? `<p class="routine-ex">${h(names.slice(0, 4).join(', '))}${names.length > 4 ? '…' : ''}</p>` : ''}
       </div>
@@ -522,6 +554,7 @@ function renderRoutineEdit() {
               <label>Series <input type="number" inputmode="numeric" min="1" max="10" data-edit="sets" data-i="${i}" value="${h(it.sets)}"></label>
               <label>Repeticiones <input inputmode="text" data-edit="reps" data-i="${i}" value="${h(it.reps)}" placeholder="8-12" maxlength="7"></label>
             </div>
+            <button class="alt-btn" data-action="edit-swap" data-i="${i}">${ICON.swap}Cambiar ejercicio</button>
           </li>`
           )
           .join('')}
@@ -1035,9 +1068,9 @@ function openExercise(id) {
   `);
 }
 
-function openPicker(title, onDone) {
+function openPicker(title, onDone, opts = {}) {
   // El selector empieza sin filtros y, al cerrarse, deja los del catálogo como estaban.
-  state.pick = { selected: new Set(), onDone, saved: { query: state.query, catFilter: state.catFilter, eqFilter: state.eqFilter, imgOnly: state.imgOnly } };
+  state.pick = { selected: new Set(), onDone, single: !!opts.single, saved: { query: state.query, catFilter: state.catFilter, eqFilter: state.eqFilter, imgOnly: state.imgOnly } };
   state.imgOnly = false;
   state.query = '';
   state.catFilter = '';
@@ -1051,7 +1084,7 @@ function openPicker(title, onDone) {
     `${sheetHead(title)}
      ${filtersHTML()}
      <div data-results="pick">${resultsHTML('pick')}</div>
-     <div class="sheet-foot"><button class="btn primary wide" id="pick-done" data-action="pick-done" disabled>Elige ejercicios</button></div>`,
+     <div class="sheet-foot"><button class="btn primary wide" id="pick-done" data-action="pick-done" disabled>${opts.single ? 'Elige un ejercicio' : 'Elige ejercicios'}</button></div>`,
     { tall: true }
   );
 }
@@ -1068,7 +1101,8 @@ function updatePickButton() {
   const btn = $('#pick-done');
   if (!btn) return;
   btn.disabled = n === 0;
-  btn.textContent = n ? `Añadir ${n} ${n === 1 ? 'ejercicio' : 'ejercicios'}` : 'Elige ejercicios';
+  if (state.pick.single) btn.textContent = n ? 'Cambiar por este' : 'Elige un ejercicio';
+  else btn.textContent = n ? `Añadir ${n} ${n === 1 ? 'ejercicio' : 'ejercicios'}` : 'Elige ejercicios';
 }
 
 /* ---------- entrenamiento en curso ---------- */
@@ -1176,7 +1210,68 @@ function openAlternatives(ei, equipFilter = '') {
   );
 }
 
+// Lo mismo, pero desde el editor de la rutina: cambia el ejercicio y conserva series y repeticiones.
+function openEditAlternatives(i, equipFilter = '') {
+  const it = state.editing.items[i];
+  if (!it) return;
+  const cur = state.exMap.get(it.exId);
+  const inRoutine = new Set(state.editing.items.map((x) => x.exId));
+  const list = alternativesFor(it.exId, equipFilter).filter(({ e }) => !inRoutine.has(e.id));
+  state.altFor = { edit: true, i, equipFilter };
+  sheet(
+    `${sheetHead('Cambiar ejercicio')}
+    <p class="muted alt-current">Para reemplazar <strong>${h(itemName(it))}</strong>${cur && cur.equipment && cur.equipment.length ? ` (${h(cur.equipment.join(', '))})` : ''}. Se conservan sus ${h(it.sets)} series de ${h(it.reps)} repeticiones.</p>
+    <button class="btn wide alt-search" data-action="edit-swap-search">${ICON.search}Buscar en todo el catálogo</button>
+    <p class="muted small">O elige uno que trabaja los mismos músculos:</p>
+    <div class="chips" role="group" aria-label="Equipo disponible">
+      <button class="chip plain" data-action="alt-eq" data-eq="" aria-pressed="${!equipFilter}">Cualquier equipo</button>
+      ${ALT_EQUIP.map((q) => `<button class="chip plain" data-action="alt-eq" data-eq="${h(q)}" aria-pressed="${equipFilter === q}">${h(q)}</button>`).join('')}
+    </div>
+    ${
+      list.length
+        ? `<ul class="ex-list alt-list">${list
+            .map(
+              ({ e, otherEquip }) => `
+          <li><button class="ex-row" data-action="alt-pick" data-id="${h(e.id)}">
+            ${thumb(e)}
+            <span class="ex-text">
+              <span class="ex-name">${h(e.name)}${otherEquip ? '<span class="alt-tag">otro equipo</span>' : ''}</span>
+              <span class="ex-meta">${h([(e.muscles || []).join(', '), (e.equipment || []).join(', ')].filter(Boolean).join(' · '))}</span>
+            </span>
+          </button></li>`
+            )
+            .join('')}</ul>`
+        : `<p class="empty">${
+            cur ? (equipFilter ? `No hay alternativas con ${h(equipFilter.toLowerCase())} para estos músculos. Prueba con otro equipo o busca en el catálogo.` : 'No se encontraron alternativas. Búscalo en el catálogo.') : 'Búscalo en el catálogo.'
+          }</p>`
+    }`,
+    { tall: true }
+  );
+}
+
+function swapEditItem(i, id) {
+  const it = state.editing && state.editing.items[i];
+  const e = state.exMap.get(id);
+  if (!it || !e) return;
+  const old = itemName(it);
+  if (state.editing.items.some((x, k) => k !== i && x.exId === id)) {
+    toast(`«${e.name}» ya está en esta rutina.`);
+    return;
+  }
+  it.exId = id;
+  it.name = e.name;
+  cacheImages([id]);
+  render();
+  toast(`«${old}» cambiado por «${e.name}». Toca Guardar rutina para conservarlo.`, 4000);
+}
+
 async function pickAlternative(id) {
+  if (state.altFor && state.altFor.edit) {
+    const { i } = state.altFor;
+    await closeSheet();
+    swapEditItem(i, id);
+    return;
+  }
   const { ei } = state.altFor || {};
   const a = state.active;
   const en = a.entries[ei];
@@ -1703,8 +1798,8 @@ function countdownBeep() {
   if (wantsSound()) beep(660, 0.12, 0, 0.18);
 }
 
-function playAlarm() {
-  if (wantsSound()) {
+function playAlarm(vibrateOnly = false) {
+  if (wantsSound() && !vibrateOnly) {
     ensureAudio();
     for (let r = 0; r < 3; r++) {
       const o = r * 0.75;
@@ -1714,6 +1809,243 @@ function playAlarm() {
     }
   }
   if (wantsVibe() && navigator.vibrate) navigator.vibrate([400, 150, 400, 150, 700]);
+}
+
+/* ---------- alarma con la app en segundo plano ----------
+   force: durante el descanso suena un audio (silencio con la alarma al final).
+          Android mantiene la app activa mientras hay audio, aunque salgas de ella.
+   soft:  la alarma se programa en el reloj de audio (no pausa tu música).
+   off:   la alarma la dispara la app cuando está en pantalla. */
+
+let bgMode = null; // 'force' | 'soft' mientras hay un descanso con alarma programada
+let bgAudio = null;
+let bgUrl = null;
+let scheduled = [];
+
+// WAV de 8 kHz: un ruido inaudible (para que el celular no lo trate como silencio)
+// con los pitidos de cuenta atrás y la alarma.
+function restWav(secs, final, sound) {
+  const SR = 8000;
+  const tail = final === 'alarm' ? 2.4 : 0.5;
+  const n = Math.ceil((secs + tail) * SR);
+  const buf = new ArrayBuffer(44 + n * 2);
+  const v = new DataView(buf);
+  const str = (o, t) => [...t].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
+  str(0, 'RIFF');
+  v.setUint32(4, 36 + n * 2, true);
+  str(8, 'WAVE');
+  str(12, 'fmt ');
+  v.setUint32(16, 16, true);
+  v.setUint16(20, 1, true);
+  v.setUint16(22, 1, true);
+  v.setUint32(24, SR, true);
+  v.setUint32(28, SR * 2, true);
+  v.setUint16(32, 2, true);
+  v.setUint16(34, 16, true);
+  str(36, 'data');
+  v.setUint32(40, n * 2, true);
+  const pcm = new Int16Array(buf, 44, n);
+  for (let i = 0; i < n; i++) pcm[i] = i & 1 ? 2 : -2;
+  const tone = (f, at, dur, vol) => {
+    const s0 = Math.floor(at * SR);
+    const len = Math.floor(dur * SR);
+    for (let i = 0; i < len && s0 + i < n; i++) {
+      if (s0 + i < 0) continue;
+      const env = Math.min(1, i / 80, (len - i) / 160);
+      const t = i / SR;
+      const x = Math.sin(2 * Math.PI * f * t) + 0.3 * Math.sin(6 * Math.PI * f * t);
+      pcm[s0 + i] = Math.max(-32767, Math.min(32767, pcm[s0 + i] + x * vol * 25000 * env));
+    }
+  };
+  if (sound) {
+    for (const k of [3, 2, 1]) if (secs - k > 0) tone(660, secs - k, 0.12, 0.45);
+    if (final === 'alarm') {
+      for (let r = 0; r < 3; r++) {
+        const o = secs + r * 0.75;
+        tone(880, o, 0.14, 0.75);
+        tone(880, o + 0.2, 0.14, 0.75);
+        tone(1320, o + 0.4, 0.3, 0.75);
+      }
+    } else tone(1320, secs, 0.35, 0.75);
+  }
+  return new Blob([buf], { type: 'audio/wav' });
+}
+
+function bgStop() {
+  for (const o of scheduled) {
+    try {
+      o.stop();
+    } catch {}
+  }
+  scheduled = [];
+  if (bgAudio) {
+    bgAudio.pause();
+    bgAudio.removeAttribute('src');
+  }
+  if (bgUrl) URL.revokeObjectURL(bgUrl);
+  bgUrl = null;
+  bgMode = null;
+  if ('mediaSession' in navigator) {
+    try {
+      navigator.mediaSession.metadata = null;
+      navigator.mediaSession.playbackState = 'none';
+    } catch {}
+  }
+}
+
+// Programa la alarma del descanso que empieza ahora y dura secs.
+function bgStart(secs, final) {
+  bgStop();
+  const mode = state.settings.bgAlarm || 'force';
+  if (mode === 'off' || !(secs > 0)) return;
+  const sound = wantsSound();
+  if (mode === 'soft') {
+    askNotifOnce();
+    ensureAudio();
+    if (!audioCtx) return;
+    const t0 = audioCtx.currentTime;
+    const at = (f, when, dur, vol) => {
+      if (when < 0) return;
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = 'square';
+      osc.frequency.value = f;
+      const t = t0 + when;
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.exponentialRampToValueAtTime(vol, t + 0.01);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+      osc.connect(gain).connect(audioCtx.destination);
+      osc.start(t);
+      osc.stop(t + dur + 0.02);
+      scheduled.push(osc);
+    };
+    // Un tono grave casi inaudible durante el descanso: el navegador trata la app como
+    // «con sonido» y no la congela tan pronto. No toma el control del audio: tu música sigue.
+    try {
+      const hum = audioCtx.createOscillator();
+      const g = audioCtx.createGain();
+      hum.frequency.value = 20;
+      g.gain.value = 0.004;
+      hum.connect(g).connect(audioCtx.destination);
+      hum.start(t0);
+      hum.stop(t0 + secs + 3);
+      scheduled.push(hum);
+    } catch {}
+    if (!sound) return; // sin sonido: solo la notificación y la vibración
+    for (const k of [3, 2, 1]) at(660, secs - k, 0.12, 0.18);
+    if (final === 'alarm') {
+      for (let r = 0; r < 3; r++) {
+        const o = secs + r * 0.75;
+        at(880, o, 0.14, 0.3);
+        at(880, o + 0.2, 0.14, 0.3);
+        at(1320, o + 0.4, 0.3, 0.3);
+      }
+    } else at(1320, secs, 0.35, 0.3);
+    bgMode = 'soft';
+    return;
+  }
+  // force
+  try {
+    if (!bgAudio) {
+      bgAudio = new Audio();
+      bgAudio.addEventListener('ended', () => {
+        if ('mediaSession' in navigator) {
+          try {
+            navigator.mediaSession.playbackState = 'none';
+            navigator.mediaSession.metadata = null;
+          } catch {}
+        }
+      });
+    }
+    bgUrl = URL.createObjectURL(restWav(secs, final, sound));
+    bgAudio.src = bgUrl;
+    bgMode = 'force';
+    bgAudio.play().catch(() => {
+      bgMode = null; // el navegador no dejó reproducir: suena la alarma normal
+    });
+    if ('mediaSession' in navigator && typeof MediaMetadata === 'function') {
+      const ms = navigator.mediaSession;
+      ms.metadata = new MediaMetadata({ title: restLabel, artist: 'GYM · descanso', artwork: [{ src: 'icons/icon-192.png', sizes: '192x192', type: 'image/png' }] });
+      ms.playbackState = 'playing';
+      try {
+        ms.setPositionState({ duration: secs, position: 0, playbackRate: 1 });
+      } catch {}
+      // En la notificación, pausa = saltar el descanso.
+      for (const act of ['pause', 'stop']) {
+        try {
+          ms.setActionHandler(act, () => stopRest());
+        } catch {}
+      }
+    }
+  } catch {
+    bgMode = null;
+  }
+}
+
+const notifOK = () => 'Notification' in window && Notification.permission === 'granted';
+function notifLabel() {
+  if (!('Notification' in window)) return 'Notificaciones no disponibles';
+  if (Notification.permission === 'granted') return 'Notificación activada ✓';
+  if (Notification.permission === 'denied') return 'Notificaciones bloqueadas';
+  return 'Avisar también con notificación';
+}
+
+async function notifyRestEnd() {
+  if (!notifOK() || document.visibilityState === 'visible' || !('serviceWorker' in navigator)) return;
+  try {
+    const reg = await navigator.serviceWorker.ready;
+    await reg.showNotification('¡Descanso terminado!', {
+      body: restEndLabel,
+      tag: 'gym-rest',
+      renotify: true,
+      icon: 'icons/icon-192.png',
+      vibrate: wantsVibe() ? [400, 150, 400, 150, 700] : undefined,
+      silent: false,
+      actions: [{ action: 'dismiss', title: 'Omitir' }],
+    });
+    // Se quita sola a los 5 s: no hace falta entrar a la app para apagarla.
+    setTimeout(async () => {
+      try {
+        for (const n of await reg.getNotifications({ tag: 'gym-rest' })) if (n.title === '¡Descanso terminado!') n.close();
+      } catch {}
+    }, 5000);
+  } catch {}
+}
+
+// La primera vez que descansas con este modo se pide permiso para notificar (viene de un toque).
+function askNotifOnce() {
+  try {
+    if (!('Notification' in window) || Notification.permission !== 'default' || localStorage.getItem('gym-notif-asked')) return;
+    localStorage.setItem('gym-notif-asked', '1');
+    Notification.requestPermission().then((p) => {
+      if (p === 'granted') toast('Listo: te avisaré con una notificación cuando termine el descanso.', 5000);
+    });
+  } catch {}
+}
+
+// Al salir de la app durante el descanso: notificación silenciosa con la hora a la que termina.
+async function notifyRestRunning() {
+  if (!notifOK() || !restEnd || restEnd <= Date.now() || !('serviceWorker' in navigator)) return;
+  try {
+    const reg = await navigator.serviceWorker.ready;
+    const at = new Date(restEnd).toLocaleTimeString('es-CO', { hour: 'numeric', minute: '2-digit', second: '2-digit' });
+    await reg.showNotification(`${restLabel} hasta las ${at}`, {
+      body: 'Te aviso cuando termine. Toca para volver a GYM.',
+      tag: 'gym-rest',
+      icon: 'icons/icon-192.png',
+      silent: true,
+      actions: [{ action: 'skip-rest', title: 'Omitir descanso' }],
+    });
+  } catch {}
+}
+
+async function clearRestNotif() {
+  try {
+    if (!('serviceWorker' in navigator)) return;
+    const reg = await navigator.serviceWorker.getRegistration();
+    if (!reg) return;
+    for (const n of await reg.getNotifications({ tag: 'gym-rest' })) n.close();
+  } catch {}
 }
 
 let restLabel = 'Descanso';
@@ -1731,6 +2063,7 @@ function startRest(secs = Number(state.settings.rest), opts = {}) {
   restTotal = secs;
   restEnd = Date.now() + secs * 1000;
   restBeeped = 0;
+  bgStart(secs, restNext ? 'phase' : 'alarm');
   $('#rest').hidden = false;
   $('#rest').classList.remove('over');
   tickRest();
@@ -1746,7 +2079,7 @@ function tickRest() {
   if (left <= 0 && restNext && ms > -10000) {
     // Cambio de fase (intervalos): pitido largo y sigue la siguiente.
     const next = restNext;
-    if (wantsSound()) beep(1320, 0.35, 0, 0.3);
+    if (wantsSound() && !bgMode) beep(1320, 0.35, 0, 0.3);
     if (wantsVibe() && navigator.vibrate) navigator.vibrate(300);
     startRest(next.secs, { label: next.label, next: next.next, endLabel: restEndLabel });
     return;
@@ -1757,7 +2090,10 @@ function tickRest() {
     $('#rest-label').textContent = restEndLabel;
     $('#rest').classList.add('over');
     // Si el celular tuvo la app en pausa mucho rato, no sonar con retraso.
-    if (ms > -10000) playAlarm();
+    if (ms > -10000) {
+      playAlarm(!!bgMode); // con la alarma programada solo falta la vibración
+      notifyRestEnd();
+    }
     if (celebrateAfterRest) {
       celebrateAfterRest = false;
       setTimeout(celebrate, 1200);
@@ -1770,7 +2106,7 @@ function tickRest() {
   }
   if (left <= 3 && left !== restBeeped) {
     restBeeped = left;
-    countdownBeep();
+    if (!bgMode) countdownBeep();
   }
   $('#rest-label').textContent = restLabel;
   $('#rest-time').textContent = fmtDur(left);
@@ -1785,12 +2121,15 @@ function addRest(secs) {
   restEnd += secs * 1000;
   restTotal += secs;
   restBeeped = 0;
+  if (bgMode || (state.settings.bgAlarm || 'force') !== 'off') bgStart((restEnd - Date.now()) / 1000, restNext ? 'phase' : 'alarm');
   tickRest();
 }
 
 function stopRest() {
   clearInterval(restTimer);
   restEnd = 0;
+  bgStop();
+  clearRestNotif();
   $('#rest').hidden = true;
   if (celebrateAfterRest) {
     celebrateAfterRest = false;
@@ -1994,6 +2333,57 @@ function muscleLoad(sessions) {
     }
   }
   return load;
+}
+
+/* Lámina de músculos (historial): el dibujo en gris y cada grupo pintado de
+   amarillo a rojo según las series. Zonas medidas sobre la imagen (813 × 1087). */
+const ANAT_IMG = 'icons/musculos.webp';
+const ANAT_W = 813;
+const ANAT_H = 1087;
+const ANAT_ZONES = {
+  pecho: [[165, 345, 48, 35], [265, 345, 48, 35]],
+  hombros: [[90, 345, 30, 40], [340, 345, 30, 40], [500, 330, 32, 40], [740, 330, 32, 40]],
+  trapecio: [[165, 290, 25, 12], [265, 290, 25, 12], [620, 330, 62, 68]],
+  biceps: [[75, 425, 20, 45], [355, 425, 20, 45]],
+  triceps: [[480, 430, 22, 50], [760, 430, 22, 50]],
+  abdomen: [[215, 450, 40, 75]],
+  oblicuos: [[150, 470, 15, 45], [280, 470, 15, 45]],
+  dorsales: [[565, 430, 45, 60], [680, 430, 45, 60]],
+  lumbar: [[620, 500, 30, 35]],
+  gluteos: [[575, 575, 48, 52], [668, 575, 48, 52]],
+  cuadriceps: [[160, 690, 42, 100], [270, 690, 42, 100]],
+  isquios: [[565, 720, 40, 85], [675, 720, 40, 85]],
+  gemelos: [[135, 880, 22, 65], [295, 880, 22, 65], [545, 870, 38, 70], [695, 870, 38, 70]],
+};
+const ANAT_HAIR = [[215, 150, 115, 125], [620, 135, 115, 130]];
+
+function anatomyMap(load) {
+  const max = Math.max(0, ...Object.values(load));
+  const level = (k) => (load[k] ? Math.max(1, Math.ceil((5 * load[k]) / max)) : 0);
+  state.lastLoad = load;
+  const heat = (blurId) => `
+    <svg viewBox="0 0 ${ANAT_W} ${ANAT_H}" aria-hidden="true"><defs><filter id="${blurId}"><feGaussianBlur stdDeviation="9"/></filter></defs>
+      <g filter="url(#${blurId})">${Object.entries(ANAT_ZONES)
+        .filter(([k]) => level(k))
+        .map(([k, list]) => list.map(([x, y, rx, ry]) => `<ellipse class="h${level(k)}" cx="${x}" cy="${y}" rx="${rx}" ry="${ry}"/>`).join(''))
+        .join('')}</g></svg>`;
+  const hit = Object.entries(ANAT_ZONES)
+    .map(([k, list]) =>
+      list.map(([x, y, rx, ry]) => `<ellipse cx="${x}" cy="${y}" rx="${rx}" ry="${ry}" data-action="muscle-info" data-k="${k}"><title>${REGION_LABEL[k]}</title></ellipse>`).join('')
+    )
+    .join('');
+  const worked = Object.keys(ANAT_ZONES).filter(level).map((k) => REGION_LABEL[k]);
+  return `
+    <div class="anat" role="img" aria-label="Músculos trabajados: ${h(worked.join(', ') || 'ninguno')}">
+      <img class="anat-base" src="${ANAT_IMG}" alt="" decoding="async">
+      <div class="anat-heat">${heat('anatB1')}</div>
+      <div class="anat-heat anat-heat2">${heat('anatB2')}</div>
+      <svg class="anat-hair" viewBox="0 0 ${ANAT_W} ${ANAT_H}" aria-hidden="true"><defs><filter id="anatHB"><feGaussianBlur stdDeviation="12"/></filter><mask id="anatHM" maskUnits="userSpaceOnUse" x="0" y="0" width="${ANAT_W}" height="${ANAT_H}"><g filter="url(#anatHB)">${ANAT_HAIR.map(
+        ([x, y, rx, ry]) => `<ellipse cx="${x}" cy="${y}" rx="${rx}" ry="${ry}" fill="#fff"/>`
+      ).join('')}</g></mask></defs><image href="${ANAT_IMG}" width="${ANAT_W}" height="${ANAT_H}" mask="url(#anatHM)"/></svg>
+      <svg class="anat-hit" viewBox="0 0 ${ANAT_W} ${ANAT_H}">${hit}</svg>
+    </div>
+    <div class="anat-sides" aria-hidden="true"><span>Frente</span><span>Espalda</span></div>`;
 }
 
 function bodyMap(load, { only = null, label = 'Mapa del cuerpo con los músculos más trabajados', plain = false } = {}) {
@@ -2200,7 +2590,7 @@ function renderHistory() {
         ${
           cur.length
             ? `
-          ${bodyMap(load)}
+          ${anatomyMap(load)}
           <div class="legend" aria-hidden="true"><span>Menos</span>${[1, 2, 3, 4, 5].map((n) => `<i class="h${n}"></i>`).join('')}<span>Más</span></div>
           <ol class="rank">
             ${ranked
@@ -2562,7 +2952,7 @@ async function reloadData() {
   state.routines = routines;
   state.sessions = sessions.sort((a, b) => b.date.localeCompare(a.date));
   state.weights = (weights || []).sort((a, b) => a.date.localeCompare(b.date));
-  state.settings = { ...DEFAULT_SETTINGS, ...(settings || {}) };
+  state.settings = fixedLook({ ...DEFAULT_SETTINGS, ...(settings || {}) });
   syncSplashPrefs();
   applyTheme(state.settings.theme);
   applyAppBg();
@@ -2744,43 +3134,25 @@ function renderSettings() {
             <option value="off" ${s.alarm === 'off' ? 'selected' : ''}>Ninguna</option>
           </select>
         </label>
-        <button class="btn" data-action="test-alarm">Probar alarma</button>
-        <p class="muted small">Suena con el volumen multimedia del celular. Si apagas la pantalla, el celular puede pausar la app y la alarma sonará al volver a ella.</p>
-      </div>
-
-      <h2 class="section">Fondo de la app</h2>
-      <div class="card settings">
-        <div class="bg-prev"><i style="opacity:${bgOpacity(s.bg || 'medium')}"></i><span>Así se ve detrás de tus rutinas</span></div>
-        <label class="row"><span>Fondo</span>
-          <select data-setting="bg">
-            <option value="soft" ${s.bg === 'soft' ? 'selected' : ''}>Suave</option>
-            <option value="medium" ${(s.bg || 'medium') === 'medium' ? 'selected' : ''}>Medio</option>
-            <option value="strong" ${s.bg === 'strong' ? 'selected' : ''}>Fuerte</option>
-            <option value="off" ${s.bg === 'off' ? 'selected' : ''}>Sin imagen</option>
+        <label class="row"><span>Con la app en segundo plano</span>
+          <select data-setting="bgAlarm">
+            <option value="soft" ${s.bgAlarm !== 'force' && s.bgAlarm !== 'off' ? 'selected' : ''}>Sin pausar tu música</option>
+            <option value="force" ${s.bgAlarm === 'force' ? 'selected' : ''}>Sonar siempre (pausa la música)</option>
+            <option value="off" ${s.bgAlarm === 'off' ? 'selected' : ''}>Solo con la app abierta</option>
           </select>
         </label>
+        <p class="muted small">${
+          s.bgAlarm !== 'force' && s.bgAlarm !== 'off'
+            ? 'Tu música sigue sonando. Al salir de la app verás en las notificaciones a qué hora termina el descanso, y al terminar te llega una notificación con vibración y los pitidos suenan encima de tu música. Activa las notificaciones con el botón de abajo.'
+            : s.bgAlarm === 'off'
+              ? 'La alarma solo suena si la app está en pantalla.'
+              : 'Durante el descanso la app reproduce un audio silencioso con la alarma al final, así sigue activa aunque salgas o apagues la pantalla. Verás el descanso en las notificaciones. Si escuchas música, se pausa mientras dura el descanso.'
+        }</p>
         <div class="actions tight">
-          <button class="btn" data-action="bg-img">Cambiar imagen</button>
-          ${s.bgImg ? '<button class="btn" data-action="bg-reset">Usar la imagen original</button>' : ''}
+          <button class="btn" data-action="test-alarm">Probar alarma</button>
+          <button class="btn" data-action="notif-perm" id="notif-btn">${notifLabel()}</button>
         </div>
-        <input type="file" id="bg-file" accept="image/*" hidden>
-      </div>
-
-      <h2 class="section">Pantalla de bienvenida</h2>
-      <div class="card settings splash-set">
-        <div class="splash-prev" style="background-image:url('${h(splashImg())}')"><span>${h(s.greet ? 'Bienvenido ' + s.greet : 'Bienvenido')}</span></div>
-        <label class="row"><span>Mostrar al abrir la app</span>
-          <select data-setting="splash">
-            <option value="on" ${s.splash !== false ? 'selected' : ''}>Sí, 2 segundos</option>
-            <option value="off" ${s.splash === false ? 'selected' : ''}>No</option>
-          </select>
-        </label>
-        <label class="row"><span>Nombre</span><input id="greet-name" class="greet-input" value="${h(s.greet || '')}" maxlength="30" placeholder="Tu nombre (opcional)"></label>
-        <div class="actions tight">
-          <button class="btn" data-action="splash-img">Cambiar imagen</button>
-          ${s.splashImg ? '<button class="btn" data-action="splash-reset">Usar la imagen original</button>' : ''}
-        </div>
-        <input type="file" id="splash-file" accept="image/*" hidden>
+        <p class="muted small">Suena con el volumen multimedia. La notificación hace vibrar el celular aunque no estés en la app.</p>
       </div>
 
       <h2 class="section">Catálogo de ejercicios</h2>
@@ -3036,7 +3408,7 @@ async function importData(file) {
     }
   }
   if (data.settings) {
-    state.settings = { ...DEFAULT_SETTINGS, ...data.settings };
+    state.settings = fixedLook({ ...DEFAULT_SETTINGS, ...data.settings });
     applyTheme(state.settings.theme);
     applyAppBg();
     await db.put('kv', state.settings, 'settings');
@@ -3287,7 +3659,13 @@ const actions = {
     const id = el.dataset.id;
     const sel = state.pick.selected;
     if (sel.has(id)) sel.delete(id);
-    else sel.add(id);
+    else {
+      if (state.pick.single) {
+        sel.clear();
+        $$('[data-action="toggle-pick"][aria-pressed="true"]').forEach((b) => b.setAttribute('aria-pressed', 'false'));
+      }
+      sel.add(id);
+    }
     el.setAttribute('aria-pressed', String(sel.has(id)));
     updatePickButton();
   },
@@ -3470,6 +3848,24 @@ const actions = {
   'rest-add'(el) {
     addRest(Number(el.dataset.s) || 30);
   },
+  async 'notif-perm'(el) {
+    if (!('Notification' in window)) {
+      toast('Este navegador no permite notificaciones.');
+      return;
+    }
+    if (Notification.permission === 'denied') {
+      toast('Las notificaciones están bloqueadas. Actívalas en los ajustes del celular para esta app.', 6000);
+      return;
+    }
+    if (Notification.permission !== 'granted') await Notification.requestPermission();
+    el.textContent = notifLabel();
+    toast(notifOK() ? 'Listo: al terminar el descanso te llegará una notificación si no estás en la app.' : 'No se activaron las notificaciones.', 5000);
+  },
+  'muscle-info'(el) {
+    const k = el.dataset.k;
+    const v = (state.lastLoad || {})[k] || 0;
+    toast(`${REGION_LABEL[k]}: ${v ? `${fmtNum.format(v)} series en este período` : 'sin trabajar en este período'}`);
+  },
   'test-alarm'() {
     ensureAudio();
     playAlarm();
@@ -3642,7 +4038,22 @@ const actions = {
     openAlternatives(Number(el.dataset.ei));
   },
   'alt-eq'(el) {
-    openAlternatives(state.altFor.ei, el.dataset.eq);
+    if (state.altFor.edit) openEditAlternatives(state.altFor.i, el.dataset.eq);
+    else openAlternatives(state.altFor.ei, el.dataset.eq);
+  },
+  'toggle-routine'(el) {
+    const id = Number(el.dataset.id);
+    const next = nextRoutine();
+    const open = state.routineOpen[id] ?? (next && next.id === id);
+    state.routineOpen[id] = !open;
+    render();
+  },
+  'edit-swap'(el) {
+    openEditAlternatives(Number(el.dataset.i));
+  },
+  'edit-swap-search'() {
+    const i = state.altFor.i;
+    openPicker('Cambiar ejercicio', (ids) => ids[0] && swapEditItem(i, ids[0]), { single: true });
   },
   'alt-pick'(el) {
     pickAlternative(el.dataset.id);
@@ -3755,6 +4166,7 @@ function bindEvents() {
       }
       if (t.dataset.setting === 'theme') applyTheme(t.value);
       await db.put('kv', state.settings, 'settings');
+      if (key === 'bgAlarm') render();
       toast('Ajuste guardado.');
     } else if (t.id === 'greet-name') {
       state.settings.greet = t.value.trim();
@@ -3848,9 +4260,13 @@ function bindEvents() {
   // Guardar al salir de la app (por si el celular la cierra).
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden' && state.active) saveActive();
+    if (document.visibilityState === 'hidden' && restEnd > Date.now()) notifyRestRunning();
     if (document.visibilityState === 'visible') {
       if (state.active) keepAwake(true);
       if (restEnd) tickRest();
+      clearRestNotif();
+      // Si el celular congeló la app, no dejar pitidos atrasados.
+      if (bgMode === 'soft' && restEnd && Date.now() - restEnd > 10000) bgStop();
     }
   });
 }
@@ -3867,6 +4283,7 @@ const ICON = {
   check: svg('<path d="M5 12.5l4.5 4.5L19 7.5"/>'),
   trophy: svg('<path d="M8 4h8v5a4 4 0 0 1-8 0V4z"/><path d="M8 6H5a3 3 0 0 0 3 4M16 6h3a3 3 0 0 1-3 4M12 13v4M8.5 20h7M10 17h4"/>'),
   swap: svg('<path d="M7 7h12l-3-3M17 17H5l3 3"/>'),
+  search: svg('<circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/>'),
   camera: svg('<path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/>'),
 };
 

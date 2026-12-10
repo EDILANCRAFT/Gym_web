@@ -2,7 +2,7 @@
 // Cuando cambies cualquier archivo, sube el número de VERSION para que
 // los celulares descarguen la versión nueva.
 
-const VERSION = 'serie-v18';
+const VERSION = 'serie-v22';
 const IMG_CACHE = 'serie-img';
 const IMG_MAX = 400;
 
@@ -20,6 +20,7 @@ const SHELL = [
   './icons/icon-512.png',
   './icons/carga.jpg',
   './icons/fondo-gym.jpg',
+  './icons/musculos.webp',
 ];
 
 // En la APK (sw.js?native=1) solo se guardan imágenes: la app ya viene instalada
@@ -102,4 +103,24 @@ self.addEventListener('fetch', (event) => {
     );
   }
   // La API de wger va siempre a la red (solo se usa al descargar el catálogo).
+});
+
+// Notificación del descanso:
+// · «Omitir descanso» termina el descanso sin abrir la app.
+// · «Omitir» solo la quita.
+// · Tocarla en otro sitio vuelve a la app.
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const all = () => self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+  if (event.action === 'dismiss') return;
+  if (event.action === 'skip-rest') {
+    event.waitUntil(all().then((list) => list.forEach((c) => c.postMessage({ type: 'gym-skip-rest' }))));
+    return;
+  }
+  event.waitUntil(
+    all().then((list) => {
+      for (const c of list) if ('focus' in c) return c.focus();
+      return self.clients.openWindow ? self.clients.openWindow('./') : null;
+    })
+  );
 });
