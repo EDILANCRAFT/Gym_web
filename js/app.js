@@ -367,7 +367,15 @@ function renderTrain() {
     <section class="view">
       <header class="view-head">
         <h1>Entrenar</h1>
-        ${state.sessions.length ? `<p class="muted">${thisWeek} ${thisWeek === 1 ? 'entrenamiento' : 'entrenamientos'} en los últimos 7 días</p>` : ''}
+        ${(() => {
+          if (!state.sessions.length) return '';
+          const rs = restStats(7);
+          const rest = rs ? rs.restDays : 0;
+          const now = restNow();
+          return `<p class="muted">${thisWeek} ${thisWeek === 1 ? 'entrenamiento' : 'entrenamientos'} y ${rest} ${rest === 1 ? 'día' : 'días'} de descanso en los últimos 7 días</p>${
+            now && ((now.kind === 'train' && now.n >= 6) || (now.kind === 'rest' && now.n >= 3)) ? `<p class="rest-now small ${now.kind === 'train' ? 'warn' : ''}">${h(restAdvice(now))}</p>` : ''
+          }`;
+        })()}
       </header>
       ${state.exercises.length ? '' : catalogPrompt()}
       ${state.routines.length ? '' : planCard()}
@@ -677,8 +685,47 @@ const setsText = (sets, kind) => {
   if (kind === 'stretch') return `${sets.length} × ${sets[0]?.secs || 30} s`;
   if (kind === 'cardio') return `${fmtNum.format(sets.reduce((n, x) => n + (num(x.min) || 0), 0))} min`;
   if (kind === 'intervals') return `${sets.length} ${sets.length === 1 ? 'ronda' : 'rondas'} de 30 s + 60 s`;
+  if (sets.length && sets.every((x) => !num(x.w))) return `${sets.map((x) => x.r).join(', ')} reps`;
   return sets.map((x) => (num(x.w) ? `${fmtNum.format(num(x.w))} × ${x.r}` : `${x.r} reps`)).join(', ');
 };
+
+/* ---------- ejercicios sin peso ----------
+   Los de peso corporal (dragon flag, crunch, plancha, dominadas…) solo registran
+   repeticiones. Se detecta por el equipo y el nombre, y se puede cambiar a mano
+   en cada ejercicio (por ejemplo, si haces hiperextensiones con un disco). */
+const LOAD_EQUIP = ['Mancuernas', 'Barra', 'Barra Z', 'Polea', 'Máquina', 'Kettlebell', 'Banda elástica', 'Máquina asistida', 'Disco'];
+const BW_NAME = /dragon|crunch|plancha|plank|flexion|push.?up|dominad|pull.?up|chin.?up|fondos|dips?\b|burpee|abdominal|sit.?up|elevaci[oó]n(es)? de (piernas|rodillas)|leg raise|hiperext|hyperext|puente de gl|mountain|escalador|rueda abdominal|ab wheel|bicicleta abdominal|v.?up|tijeras|superman/i;
+
+// Guarda si el ejercicio lleva peso o solo repeticiones, y ajusta el entrenamiento en curso.
+async function setLoadMode(exId, bw, name = '') {
+  const e = state.exMap.get(exId);
+  if (e) {
+    e.load = bw ? 'bw' : 'weight';
+    await saveExercise(e);
+  }
+  if (state.active) {
+    for (const en of state.active.entries) {
+      if (en.exId !== exId) continue;
+      for (const x of en.sets) if (!x.done) {
+        x.w = bw ? 0 : '';
+        x.wAuto = false;
+      }
+    }
+    saveActive();
+  }
+  render();
+  toast(bw ? `${name}: solo se registran repeticiones.` : `${name}: vuelve a registrar peso.`);
+}
+
+function isBodyweight(exId, name = '') {
+  const e = state.exMap.get(exId) || {};
+  if (e.load === 'bw') return true;
+  if (e.load === 'weight') return false;
+  const eq = e.equipment || [];
+  if (eq.some((q) => LOAD_EQUIP.includes(q))) return false;
+  if (eq.includes('Peso corporal')) return true;
+  return BW_NAME.test(norm(e.name || name)) || BW_NAME.test(e.name || name);
+}
 
 function sparkline(values) {
   if (values.length < 2) return '';
@@ -908,7 +955,7 @@ const COACH_IC = {
 function coachHTML(en, ei) {
   const a = analyzeExercise(en.exId, en.repsHint);
   const started = en.sets.some((x) => x.done);
-  const canUse = a.suggestW != null && !started && !en.sets.every((x) => num(x.w) === a.suggestW);
+  const canUse = a.suggestW != null && !started && !isBodyweight(en.exId, en.name) && !en.sets.every((x) => num(x.w) === a.suggestW);
   return `
     <div class="coach coach-${a.status}">
       <span class="coach-ic" aria-hidden="true">${COACH_IC[a.status] || '•'}</span>
@@ -1062,6 +1109,10 @@ function openExercise(id) {
     ${webSearchHTML(e)}
     ${e.description ? `<details class="desc" ${state.active ? 'open' : ''}><summary>Cómo se hace</summary><p>${h(e.description)}</p></details>` : ''}
     <dl class="facts">${facts.map(([k, v]) => `<div><dt>${k}</dt><dd>${h(v)}</dd></div>`).join('')}</dl>
+    <div class="load-row">
+      <span><b>Registro:</b> ${isBodyweight(id, e.name) ? 'solo repeticiones (sin peso)' : 'peso y repeticiones'}</span>
+      <button class="btn ghost small" data-action="ex-load" data-id="${h(id)}">${isBodyweight(id, e.name) ? 'Registrar peso' : 'Sin peso'}</button>
+    </div>
     <h3>Tu progreso</h3>
     ${progressHTML(id)}
     ${state.active ? '' : `<div class="actions"><button class="btn primary wide" data-action="add-to-routine" data-id="${h(id)}">Añadir a una rutina</button></div>`}
@@ -1549,6 +1600,7 @@ function entryHTML(en, ei) {
     </li>`;
   }
   const prev = lastEntryFor(en.exId);
+  const bw = isBodyweight(en.exId, en.name);
   const prevSets = prev ? prev.sets : [];
   return `
     <li class="card entry" style="--cat:${catColor(exCat(en.exId))}">
@@ -1568,16 +1620,28 @@ function entryHTML(en, ei) {
         .filter(Boolean)
         .join('. ')}</p>
       ${coachHTML(en, ei)}
-      <div class="entry-tools"><button class="alt-btn" data-action="alts" data-ei="${ei}">${ICON.swap}Ejercicios alternos</button></div>
-      <div class="sets">
-        <div class="set-row head"><span>Serie</span><span>${unit}</span><span>Reps</span><span></span></div>
+      <div class="entry-tools">
+        <button class="alt-btn" data-action="alts" data-ei="${ei}">${ICON.swap}Ejercicios alternos</button>
+        ${
+          // Solo la primera vez que haces el ejercicio; después se cambia en su ficha (Ver técnica).
+          !prev && !(state.exMap.get(en.exId) || {}).load
+            ? `<button class="alt-btn load-btn" data-action="toggle-load" data-ei="${ei}" aria-pressed="${bw}">${bw ? 'Sin peso · solo reps' : 'Sin peso'}</button>`
+            : ''
+        }
+      </div>
+      <div class="sets ${bw ? 'bw' : ''}">
+        <div class="set-row head"><span>Serie</span>${bw ? '' : `<span>${unit}</span>`}<span>Reps</span><span></span></div>
         ${en.sets
           .map((s, si) => {
             const p = prevSets[si] || prevSets[prevSets.length - 1] || {};
             return `
           <div class="set-row ${s.done ? 'done' : ''}">
             <span class="set-n">${si + 1}</span>
-            <input type="text" inputmode="decimal" autocomplete="off" enterkeyhint="next" data-ei="${ei}" data-si="${si}" data-f="w" class="${s.wAuto && !s.done ? 'auto' : ''}" value="${h(s.w)}" placeholder="${h(p.w ?? '')}" aria-label="Peso de la serie ${si + 1}">
+            ${
+              bw
+                ? ''
+                : `<input type="text" inputmode="decimal" autocomplete="off" enterkeyhint="next" data-ei="${ei}" data-si="${si}" data-f="w" class="${s.wAuto && !s.done ? 'auto' : ''}" value="${h(s.w)}" placeholder="${h(p.w ?? '')}" aria-label="Peso de la serie ${si + 1}">`
+            }
             <input type="number" inputmode="numeric" min="0" data-ei="${ei}" data-si="${si}" data-f="r" value="${h(s.r)}" placeholder="${h((en.targetReps && (en.targetReps[si] ?? en.targetReps[en.targetReps.length - 1])) ?? p.r ?? en.repsHint ?? '')}" aria-label="Repeticiones de la serie ${si + 1}">
             <button class="plate" data-action="toggle-set" data-ei="${ei}" data-si="${si}" aria-pressed="${!!s.done}" aria-label="Serie ${si + 1} hecha">${ICON.check}</button>
           </div>`;
@@ -2531,6 +2595,203 @@ function strengthRows(days) {
     .slice(0, 6);
 }
 
+/* ---------- días de descanso ----------
+   Todo día del calendario sin ningún entrenamiento registrado cuenta como descanso.
+   Hoy no cuenta todavía (aún puedes entrenar), ni los días antes de tu primer registro. */
+const dayKey = (t) => {
+  const d = new Date(t);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
+const day0 = (t) => {
+  const d = new Date(t);
+  d.setHours(0, 0, 0, 0);
+  return d;
+};
+const addDays = (d, n) => {
+  const x = new Date(d);
+  x.setDate(x.getDate() + n);
+  return x;
+};
+const daysBetween = (a, b) => Math.round((day0(b) - day0(a)) / 86400000);
+
+// Días del periodo con su estado: 'train', 'rest' o 'today' (hoy, aún sin registro).
+function restStats(days, offset = 0) {
+  if (!state.sessions.length) return null;
+  const trained = new Set(state.sessions.map((x) => dayKey(x.date)));
+  const today = day0(Date.now());
+  const first = day0(Math.min(...state.sessions.map((x) => new Date(x.date).getTime())));
+  const end = addDays(today, -offset * (days || 0));
+  let start = days ? addDays(end, -(days - 1)) : first;
+  if (start < first) start = first;
+  if (end < start) return null;
+  const list = [];
+  for (let d = new Date(start); d <= end; d = addDays(d, 1)) {
+    const k = dayKey(d);
+    list.push({ date: new Date(d), status: trained.has(k) ? 'train' : +d === +today ? 'today' : 'rest' });
+  }
+  const trainDays = list.filter((x) => x.status === 'train').length;
+  const restDays = list.filter((x) => x.status === 'rest').length;
+  // Rachas más largas dentro del periodo.
+  let run = 0;
+  let longestTrain = 0;
+  let restRun = 0;
+  let longestRest = 0;
+  for (const x of list) {
+    run = x.status === 'train' ? run + 1 : 0;
+    restRun = x.status === 'rest' ? restRun + 1 : 0;
+    longestTrain = Math.max(longestTrain, run);
+    longestRest = Math.max(longestRest, restRun);
+  }
+  // Cuántos días seguidos entrenas, en promedio, antes de descansar.
+  const runs = [];
+  let r = 0;
+  for (const x of list) {
+    if (x.status === 'train') r++;
+    else if (r) {
+      if (x.status === 'rest') runs.push(r);
+      r = 0;
+    }
+  }
+  const avgRun = runs.length ? runs.reduce((n, g) => n + g, 0) / runs.length : null;
+  const counted = trainDays + restDays;
+  return { list, trainDays, restDays, longestTrain, longestRest, avgRun, perWeek: counted ? (restDays / counted) * 7 : 0, counted };
+}
+
+// Cómo vas hoy: días seguidos entrenando o descansando.
+function restNow() {
+  if (!state.sessions.length) return null;
+  const trained = new Set(state.sessions.map((x) => dayKey(x.date)));
+  const today = day0(Date.now());
+  const trainedToday = trained.has(dayKey(today));
+  let d = trainedToday ? today : addDays(today, -1);
+  if (trained.has(dayKey(d))) {
+    let n = 0;
+    while (trained.has(dayKey(d))) {
+      n++;
+      d = addDays(d, -1);
+    }
+    return { kind: 'train', n, today: trainedToday };
+  }
+  const first = day0(Math.min(...state.sessions.map((x) => new Date(x.date).getTime())));
+  let n = 0;
+  while (!trained.has(dayKey(d)) && d >= first) {
+    n++;
+    d = addDays(d, -1);
+  }
+  return { kind: 'rest', n, today: false };
+}
+
+function restAdvice(now) {
+  if (!now) return '';
+  const next = nextRoutine();
+  if (now.kind === 'train' && now.n >= 6) return `Llevas ${now.n} días seguidos entrenando. Tómate un día de descanso: el músculo crece mientras se recupera.`;
+  if (now.kind === 'train') return now.today ? `Hoy entrenaste${now.n > 1 ? ` (${now.n} días seguidos)` : ''}.` : `Ayer entrenaste${now.n > 1 ? ` (${now.n} días seguidos)` : ''}. Hoy aún no hay registro.`;
+  if (now.n >= 3) return `Llevas ${now.n} días de descanso. Buen momento para volver${next ? `: te toca ${next.name}` : ''}.`;
+  return `${now.n === 1 ? 'Ayer fue día de descanso' : `Llevas ${now.n} días de descanso`}: el músculo necesita 48-72 h para recuperarse.`;
+}
+
+const WD = ['D', 'L', 'M', 'X', 'J', 'V', 'S'];
+const RS_LABEL = { train: 'entrenaste', rest: 'descanso', today: 'hoy, sin registro aún' };
+// Clase de cada día (no se usa «rest»: ya es la barra del temporizador).
+const rsCls = (st) => (st === 'rest' ? 'off' : st);
+
+// Calendario del periodo: una fila para 7 días; semanas en columnas para periodos largos.
+function restCalendar(rs, days) {
+  const fmt = new Intl.DateTimeFormat('es', { weekday: 'long', day: 'numeric', month: 'long' });
+  const cell = (x) => `<i class="rd ${rsCls(x.status)}" title="${h(fmt.format(x.date))}: ${RS_LABEL[x.status]}"></i>`;
+  if (days === 7 && rs.list.length <= 7) {
+    return `<div class="rest-strip">${rs.list
+      .map((x) => `<div class="rs ${rsCls(x.status)}"><span class="small">${WD[x.date.getDay()]}</span>${cell(x)}<span class="small">${x.date.getDate()}</span></div>`)
+      .join('')}</div>`;
+  }
+  return weeksCalendar(rs);
+}
+
+// Periodos largos: solo las últimas 3 semanas (de lunes a domingo), para que no se alargue.
+// Los totales de arriba sí cuentan todo el periodo.
+function weeksCalendar(rs) {
+  const fmt = new Intl.DateTimeFormat('es', { weekday: 'long', day: 'numeric', month: 'long' });
+  const today = day0(Date.now());
+  const monday = addDays(today, -((today.getDay() + 6) % 7));
+  const from = addDays(monday, -14);
+  const list = rs.list.filter((x) => x.date >= from);
+  if (!list.length) return '';
+  const lead = (list[0].date.getDay() + 6) % 7; // la semana empieza en lunes
+  const cells = [
+    ...Array(lead).fill('<i class="rd blank"></i>'),
+    ...list.map((x) => `<i class="rd ${rsCls(x.status)}" title="${h(fmt.format(x.date))}: ${RS_LABEL[x.status]}"><b>${x.date.getDate()}</b></i>`),
+  ];
+  return `
+    <div class="rest-cal" style="--cell:36px">
+      <div class="rest-cal-head small">${['L', 'M', 'X', 'J', 'V', 'S', 'D'].map((d) => `<span>${d}</span>`).join('')}</div>
+      <div class="rest-cal-grid">${cells.join('')}</div>
+    </div>
+    ${rs.list.length > list.length ? '<p class="muted small cal-note">El calendario muestra las últimas 3 semanas; los totales cuentan todo el periodo.</p>' : ''}`;
+}
+
+// Periodos largos: un mes a la vez, con flechas para ir a los meses anteriores.
+function monthCalendar(rs) {
+  const fmtM = new Intl.DateTimeFormat('es', { month: 'long', year: 'numeric' });
+  const fmt = new Intl.DateTimeFormat('es', { weekday: 'long', day: 'numeric', month: 'long' });
+  const byKey = new Map(rs.list.map((x) => [dayKey(x.date), x.status]));
+  const first = rs.list[0].date;
+  const today = day0(Date.now());
+  const months = (today.getFullYear() - first.getFullYear()) * 12 + today.getMonth() - first.getMonth() + 1;
+  const idx = Math.max(0, Math.min(months - 1, state.restMonth ?? months - 1));
+  const m0 = new Date(first.getFullYear(), first.getMonth() + idx, 1);
+  const lead = (m0.getDay() + 6) % 7; // la semana empieza en lunes
+  const dim = new Date(m0.getFullYear(), m0.getMonth() + 1, 0).getDate();
+  let t = 0;
+  let r = 0;
+  const cells = [...Array(lead).fill('<i class="rd blank"></i>')];
+  for (let n = 1; n <= dim; n++) {
+    const d = new Date(m0.getFullYear(), m0.getMonth(), n);
+    const st = byKey.get(dayKey(d));
+    if (st === 'train') t++;
+    if (st === 'rest') r++;
+    const cls = st ? rsCls(st) : d > today ? 'future' : 'out';
+    const label = st ? RS_LABEL[st] : d > today ? 'aún no llega' : 'fuera del periodo';
+    cells.push(`<i class="rd ${cls}" title="${h(fmt.format(d))}: ${label}"><b>${n}</b></i>`);
+  }
+  const name = fmtM.format(m0);
+  return `
+    <div class="rest-cal" style="--cell:36px">
+      <div class="rest-month">
+        <button class="icon-btn" data-action="rest-month" data-d="-1" aria-label="Mes anterior" ${idx === 0 ? 'disabled' : ''}>${ICON.back}</button>
+        <div><strong>${h(name.charAt(0).toUpperCase() + name.slice(1))}</strong><span class="muted small">${t} ${t === 1 ? 'entrenado' : 'entrenados'} · ${r} de descanso</span></div>
+        <button class="icon-btn flip" data-action="rest-month" data-d="1" aria-label="Mes siguiente" ${idx === months - 1 ? 'disabled' : ''}>${ICON.back}</button>
+      </div>
+      <div class="rest-cal-head small">${['L', 'M', 'X', 'J', 'V', 'S', 'D'].map((d) => `<span>${d}</span>`).join('')}</div>
+      <div class="rest-cal-grid">${cells.join('')}</div>
+    </div>`;
+}
+
+function restCardHTML(days) {
+  const rs = restStats(days);
+  if (!rs) return '';
+  const prev = days ? restStats(days, 1) : null;
+  const now = restNow();
+  const fmt1 = (x) => fmtNum.format(Math.round(x * 10) / 10);
+  return `
+      <h2 class="section">Entrenamiento y descanso</h2>
+      <div class="card rest-card">
+        <div class="rest-top">
+          <div><span class="big">${rs.trainDays}</span><span class="muted small">${rs.trainDays === 1 ? 'día entrenado' : 'días entrenados'}</span>${prev ? deltaHTML(rs.trainDays, prev.trainDays) : ''}</div>
+          <div><span class="big">${rs.restDays}</span><span class="muted small">${rs.restDays === 1 ? 'día de descanso' : 'días de descanso'}</span></div>
+        </div>
+        ${restCalendar(rs, days)}
+        <div class="rest-legend small"><span><i class="rd train"></i>Entrenaste</span><span><i class="rd off"></i>Descanso</span><span><i class="rd today"></i>Hoy</span></div>
+        <ul class="rest-facts small">
+          ${rs.counted >= 7 ? `<li>Descansas unos <b>${fmt1(rs.perWeek)} ${Math.round(rs.perWeek * 10) === 10 ? 'día' : 'días'} por semana</b>.</li>` : ''}
+          ${rs.avgRun != null ? `<li>Sueles entrenar <b>${fmt1(rs.avgRun)} ${Math.round(rs.avgRun * 10) === 10 ? 'día' : 'días'} seguidos</b> antes de descansar.</li>` : ''}
+          ${rs.longestTrain > 1 ? `<li>Racha más larga sin descansar: <b>${rs.longestTrain} días</b>.</li>` : ''}
+          ${rs.longestRest > 1 ? `<li>Descanso más largo: <b>${rs.longestRest} días seguidos</b>.</li>` : ''}
+        </ul>
+        ${now ? `<p class="rest-now ${now.kind === 'train' && now.n >= 6 ? 'warn' : ''}">${h(restAdvice(now))}</p>` : ''}
+        <p class="muted small">Cuenta como descanso todo día sin un entrenamiento registrado. Hoy se cuenta cuando termine el día.</p>
+      </div>`;
+}
+
 function renderHistory() {
   if (!state.sessions.length) {
     return `
@@ -2604,6 +2865,8 @@ function renderHistory() {
         }
       </div>
 
+      ${restCardHTML(days)}
+
       <h2 class="section">Volumen por semana</h2>
       <div class="card">${weeklyChart(weeklyVolume())}</div>
 
@@ -2671,7 +2934,15 @@ function renderHistory() {
             .map((s) => {
               const st = sessionStats(s);
               const d = new Date(s.date);
-              return `
+              // Días de descanso entre este entrenamiento y el siguiente (o hasta hoy).
+              const i = state.sessions.indexOf(s);
+              const newer = i > 0 ? state.sessions[i - 1] : null;
+              const gap = newer ? daysBetween(s.date, newer.date) - 1 : daysBetween(s.date, Date.now()) - 1;
+              return `${
+                gap > 0
+                  ? `<li class="rest-gap"><span>${ICON.moon}</span>${gap} ${gap === 1 ? 'día' : 'días'} de descanso${newer ? '' : ' hasta hoy'}</li>`
+                  : ''
+              }
             <li>
               <button class="card hist-row" data-action="open-session" data-id="${s.id}">
                 <span class="hist-date"><span class="day">${d.getDate()}</span><span class="small">${h(new Intl.DateTimeFormat('es', { weekday: 'short' }).format(d))}</span></span>
@@ -3704,15 +3975,17 @@ const actions = {
       }
     } else {
       const row = el.closest('.set-row');
-      const [wIn, rIn] = $$('input', row);
-      const w = s.w !== '' ? num(s.w) : num(wIn.placeholder);
+      const bw = isBodyweight(en.exId, en.name);
+      const rIn = $('input[data-f="r"]', row);
+      const wIn = $('input[data-f="w"]', row);
+      const w = bw ? 0 : s.w !== '' ? num(s.w) : num(wIn && wIn.placeholder);
       const r = s.r !== '' ? num(s.r) : num(rIn.placeholder);
       if (!(r > 0)) {
         toast('Escribe cuántas repeticiones hiciste.');
         rIn.focus();
         return;
       }
-      s.w = Number.isFinite(w) ? w : '';
+      s.w = bw ? 0 : Number.isFinite(w) ? w : '';
       s.wAuto = false;
       s.r = r;
       s.done = true;
@@ -3763,6 +4036,16 @@ const actions = {
     saveActive();
     render();
     toast(`Peso de hoy: ${fmtKg(a.suggestW)}. Puedes cambiarlo en cualquier serie.`);
+  },
+  async 'toggle-load'(el) {
+    const en = state.active.entries[Number(el.dataset.ei)];
+    await setLoadMode(en.exId, !isBodyweight(en.exId, en.name), en.name);
+  },
+  async 'ex-load'(el) {
+    const id = el.dataset.id;
+    const e = state.exMap.get(id);
+    await setLoadMode(id, !isBodyweight(id, e && e.name), e && e.name);
+    openExercise(id);
   },
   'expand-entry'(el) {
     const en = state.active.entries[Number(el.dataset.ei)];
@@ -3984,6 +4267,17 @@ const actions = {
   },
   period(el) {
     state.period = el.dataset.p;
+    state.restMonth = null; // el calendario vuelve al mes actual
+    render();
+  },
+  'rest-month'(el) {
+    const rs = restStats(periodDays());
+    if (!rs) return;
+    const first = rs.list[0].date;
+    const today = new Date();
+    const months = (today.getFullYear() - first.getFullYear()) * 12 + today.getMonth() - first.getMonth() + 1;
+    const cur = state.restMonth ?? months - 1;
+    state.restMonth = Math.max(0, Math.min(months - 1, cur + Number(el.dataset.d)));
     render();
   },
   async 'save-as-routine'(el) {
@@ -4284,6 +4578,7 @@ const ICON = {
   trophy: svg('<path d="M8 4h8v5a4 4 0 0 1-8 0V4z"/><path d="M8 6H5a3 3 0 0 0 3 4M16 6h3a3 3 0 0 1-3 4M12 13v4M8.5 20h7M10 17h4"/>'),
   swap: svg('<path d="M7 7h12l-3-3M17 17H5l3 3"/>'),
   search: svg('<circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/>'),
+  moon: svg('<path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/>'),
   camera: svg('<path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/>'),
 };
 

@@ -454,6 +454,7 @@ h3.month { color: var(--muted); font-size: 1rem; margin: 18px 0 10px; }
 .extra-offer h3 { margin: 0; }
 .extra-more { margin-top: 12px; }
 .set-row.extra { grid-template-columns: 34px 1fr 52px; }
+.sets.bw .set-row { grid-template-columns: 34px 1fr 52px; }
 .set-label { font-size: 0.95rem; }
 .set-label b { color: var(--ink); }
 .extra-min { display: flex; align-items: center; gap: 8px; }
@@ -842,3 +843,47 @@ details.desc p { white-space: pre-line; margin-top: 8px; color: var(--muted); }
 .anat-hit { pointer-events: none; }
 .anat-hit ellipse { fill: transparent; pointer-events: all; cursor: pointer; }
 .anat-sides { display: flex; justify-content: space-around; width: 100%; max-width: 360px; margin: 2px auto 0; font-size: 0.78rem; color: var(--muted); }
+
+/* Sin peso */
+.entry-tools { display: flex; flex-wrap: wrap; gap: 8px; }
+.load-btn[aria-pressed="true"] { background: color-mix(in srgb, var(--accent) 16%, transparent); border-color: color-mix(in srgb, var(--accent) 45%, transparent); color: var(--accent); }
+.load-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 4px 0 14px; padding: 10px 12px; border-radius: 12px; background: var(--surface-2); font-size: 0.9rem; }
+
+/* ---------- entrenamiento y descanso ---------- */
+.rest-card { display: grid; gap: 12px; }
+.rest-top { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.rest-top > div { display: grid; align-content: start; }
+.rd { display: grid; place-items: center; width: 100%; aspect-ratio: 1; border-radius: 5px; background: color-mix(in srgb, var(--muted) 22%, transparent); font-style: normal; }
+.rd.train { background: var(--accent); }
+.rd.today { background: transparent; box-shadow: inset 0 0 0 2px var(--accent); }
+.rd.blank { visibility: hidden; }
+.rd b { font-size: 0.68rem; font-weight: 600; color: var(--muted); }
+.rd.train b { color: #fff; }
+.rest-strip { display: grid; grid-template-columns: repeat(7, 1fr); gap: 8px; }
+.rest-strip .rs { display: grid; justify-items: center; gap: 4px; }
+.rest-strip .rs .rd { max-width: 34px; border-radius: 9px; }
+.rest-strip .rs span { color: var(--muted); }
+.rest-strip .rs.today span:first-child { color: var(--accent); font-weight: 700; }
+.rest-cal { display: grid; gap: 4px; }
+.rest-cal-head, .rest-cal-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; }
+.rest-cal-head span { text-align: center; color: var(--muted); font-size: 0.72rem; }
+.rest-cal-grid .rd { width: 100%; height: var(--cell); aspect-ratio: auto; border-radius: 6px; }
+.rest-cal-grid .rd.out { background: transparent; }
+.rest-cal-grid .rd.out b { opacity: 0.35; }
+.rest-cal-grid .rd.future { background: transparent; box-shadow: inset 0 0 0 1px var(--line); }
+.rest-cal-grid .rd.future b { opacity: 0.45; }
+.rest-month { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 8px; margin-bottom: 4px; }
+.rest-month > div { display: grid; justify-items: center; text-align: center; }
+.rest-month .icon-btn[disabled] { opacity: 0.25; pointer-events: none; }
+.rest-month .flip svg { transform: scaleX(-1); }
+.rest-legend { display: flex; flex-wrap: wrap; gap: 14px; color: var(--muted); }
+.rest-legend span { display: inline-flex; align-items: center; gap: 6px; }
+.rest-legend .rd { width: 12px; height: 12px; aspect-ratio: auto; border-radius: 3px; }
+.rest-facts { margin: 0; padding-left: 1.1em; display: grid; gap: 4px; }
+.rest-now { margin: 0; padding: 10px 12px; border-radius: 12px; background: color-mix(in srgb, var(--accent) 12%, var(--surface-2)); }
+.rest-now.warn { background: color-mix(in srgb, #d9890b 16%, var(--surface-2)); }
+.view-head .rest-now { margin-top: 8px; }
+.rest-gap { display: flex; align-items: center; gap: 8px; padding: 2px 6px; color: var(--muted); font-size: 0.85rem; }
+.rest-gap span { display: grid; place-items: center; }
+.rest-gap svg { width: 15px; height: 15px; }
+.cal-note { margin: -4px 0 0; }
