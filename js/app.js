@@ -1,6 +1,7 @@
 import { db } from './db.js';
 import { vault } from './vault.js';
-import { downloadCatalog, CATEGORIES, downloadFedb, downloadEdb, mergeSources, nameTokens } from './wger.js';
+import { downloadCatalog, CATEGORIES, downloadFedb, downloadEdb, mergeSources, nameTokens, nameToEs, isEnglishText, isEnglishName, muscleFix, equipFix } from './wger.js';
+import { GUIDE, STRETCH_GUIDE, ZONES, ZONE_LABEL } from './guia.js';
 
 /* ---------- utilidades ---------- */
 
@@ -177,6 +178,8 @@ async function init() {
     db.get('kv', 'catalogMeta'),
   ]);
   setExercises(exercises);
+  await spanishCatalogOnce();
+  await loadedHyperOnce(active);
   state.routines = routines;
   state.weights = ((await db.all('weights')) || []).sort((a, b) => a.date.localeCompare(b.date));
   state.sessions = sessions.sort((a, b) => b.date.localeCompare(a.date));
@@ -197,6 +200,10 @@ async function init() {
   bindEvents();
   render();
   if (state.active) startTicker();
+
+  // Con internet, las instrucciones en inglés de tus rutinas se traducen en segundo plano.
+  setTimeout(translateInBackground, 4000);
+  window.addEventListener('online', () => setTimeout(translateInBackground, 2000));
 
   // Sincronización cifrada entre dispositivos (solo si la activaste en Ajustes).
   db.onChange = () => vault.schedule();
@@ -694,7 +701,9 @@ const setsText = (sets, kind) => {
    repeticiones. Se detecta por el equipo y el nombre, y se puede cambiar a mano
    en cada ejercicio (por ejemplo, si haces hiperextensiones con un disco). */
 const LOAD_EQUIP = ['Mancuernas', 'Barra', 'Barra Z', 'Polea', 'Máquina', 'Kettlebell', 'Banda elástica', 'Máquina asistida', 'Disco'];
-const BW_NAME = /dragon|crunch|plancha|plank|flexion|push.?up|dominad|pull.?up|chin.?up|fondos|dips?\b|burpee|abdominal|sit.?up|elevaci[oó]n(es)? de (piernas|rodillas)|leg raise|hiperext|hyperext|puente de gl|mountain|escalador|rueda abdominal|ab wheel|bicicleta abdominal|v.?up|tijeras|superman/i;
+const BW_NAME = /dragon|crunch|plancha|plank|flexion|push.?up|dominad|pull.?up|chin.?up|fondos|dips?\b|burpee|abdominal|sit.?up|elevaci[oó]n(es)? de (piernas|rodillas)|leg raise|puente de gl|mountain|escalador|rueda abdominal|ab wheel|bicicleta abdominal|v.?up|tijeras|superman/i;
+// Se hacen con peso aunque el catálogo diga «peso corporal» (por ejemplo, la hiperextensión con disco).
+const LOADED_NAME = /hiperext|hyperext|back extension|extensi[oó]n lumbar/i;
 
 // Guarda si el ejercicio lleva peso o solo repeticiones, y ajusta el entrenamiento en curso.
 async function setLoadMode(exId, bw, name = '') {
@@ -722,6 +731,7 @@ function isBodyweight(exId, name = '') {
   if (e.load === 'bw') return true;
   if (e.load === 'weight') return false;
   const eq = e.equipment || [];
+  if (LOADED_NAME.test(`${e.nameEsPlan || ''} ${e.name || ''} ${e.nameEn || ''} ${name}`)) return false;
   if (eq.some((q) => LOAD_EQUIP.includes(q))) return false;
   if (eq.includes('Peso corporal')) return true;
   return BW_NAME.test(norm(e.name || name)) || BW_NAME.test(e.name || name);
@@ -1045,7 +1055,7 @@ function sheetHead(title) {
 function exerciseImageHTML(e) {
   const anim = e.gif
     ? `<figure class="ex-figure"><img class="ex-img ex-gif" src="${h(e.gif)}" alt="Animación de ${h(e.name)}">
-        <figcaption class="muted small">Animación de ExerciseDB («${h(e.gifName || '')}»).</figcaption></figure>`
+        <figcaption class="muted small">Animación de ExerciseDB.</figcaption></figure>`
     : '';
   if (e.userImage) {
     const mine = `<figure class="ex-figure"><img class="ex-img" src="${h(e.userImage)}" alt="Tu foto de ${h(e.name)}"><figcaption class="muted small">Tu foto</figcaption></figure>`;
@@ -1067,7 +1077,7 @@ function exerciseStillHTML(e, hasAnim) {
       <div class="alt-pair">${e.altImages
         .map((src, i) => `<div><img class="ex-img" src="${h(src)}" alt="${h(e.name)}: posición ${labels[i].toLowerCase()}"><span class="muted small">${labels[i]}</span></div>`)
         .join('')}</div>
-      <figcaption class="muted small">Fotos de Free Exercise DB («${h(e.altName || '')}»).</figcaption>
+      <figcaption class="muted small">Fotos de Free Exercise DB.</figcaption>
     </figure>`;
   }
   if (hasAnim) return '';
@@ -1100,14 +1110,13 @@ function openExercise(id) {
   ].filter(([, v]) => v);
   sheet(`
     ${sheetHead(e.name)}
-    ${e.nameEn && e.nameEn !== e.name ? `<p class="muted sub">${h(e.nameEn)}</p>` : ''}
     <div data-img-for="${h(e.id)}">${exerciseImageHTML(e)}</div>
     <div class="photo-actions">
       <button class="btn ghost small" data-action="add-photo" data-id="${h(id)}">${e.userImage ? 'Cambiar tu foto' : 'Añadir tu foto'}</button>
       ${e.userImage ? `<button class="btn ghost small" data-action="remove-photo" data-id="${h(id)}">Quitar tu foto</button>` : ''}
     </div>
     ${webSearchHTML(e)}
-    ${e.description ? `<details class="desc" ${state.active ? 'open' : ''}><summary>Cómo se hace</summary><p>${h(e.description)}</p></details>` : ''}
+    <details class="desc" ${state.active ? 'open' : ''}><summary>Cómo se hace</summary><div class="desc-body">${zoneRowHTML(id, e.name)}${stepsHTML(id, e.name, 6)}</div></details>
     <dl class="facts">${facts.map(([k, v]) => `<div><dt>${k}</dt><dd>${h(v)}</dd></div>`).join('')}</dl>
     <div class="load-row">
       <span><b>Registro:</b> ${isBodyweight(id, e.name) ? 'solo repeticiones (sin peso)' : 'peso y repeticiones'}</span>
@@ -1510,14 +1519,11 @@ function howToHTML(en, ei) {
     } else {
       media = `<div class="how-body">${exerciseBody(e) || ''}<p class="muted small">Sin foto en las bases de datos: se muestran los músculos que trabaja.</p></div>`;
     }
-    const steps = String(e.description || '')
-      .split(/\n+/)
-      .map((t) => t.trim())
-      .filter(Boolean);
     body = `
       <div class="how-content" id="how-${ei}">
         ${media}
-        ${steps.length ? `<ol class="how-steps">${steps.slice(0, 3).map((t) => `<li>${h(t.length > 180 ? t.slice(0, 177) + '…' : t)}</li>`).join('')}</ol>` : ''}
+        ${zoneRowHTML(en.exId, en.name)}
+        ${stepsHTML(en.exId, en.name, 4)}
         <div class="how-actions">
           <button class="btn ghost small" data-action="add-photo" data-id="${h(en.exId)}">${e.userImage ? 'Cambiar tu foto' : 'Añadir tu foto'}</button>
           ${e.userImage ? `<button class="btn ghost small" data-action="remove-photo" data-id="${h(en.exId)}">Quitar tu foto</button>` : ''}
@@ -1573,6 +1579,412 @@ function collapsedHTML(en, ei) {
         <span class="mini-chev">${ICON.down}</span>
       </button>
     </li>`;
+}
+
+
+/* ---------- guía en español y zona que trabaja cada ejercicio ---------- */
+
+let guideByName = null;
+function guideIndex() {
+  if (guideByName) return guideByName;
+  guideByName = new Map();
+  for (const [k, spec] of Object.entries(EX)) for (const n of [spec[0], ...(spec[7] || [])]) guideByName.set(norm(n), k);
+  for (const n of [WARMUP[0], ...WARMUP[7]]) guideByName.set(norm(n), 'warmup');
+  for (const n of [INTERVALS[0], ...INTERVALS[7]]) guideByName.set(norm(n), 'intervals');
+  return guideByName;
+}
+
+// Zonas marcadas a mano para ese ejercicio (si es de tu plan, un estiramiento o el cardio).
+function guideFor(exId, name = '') {
+  const e = state.exMap.get(exId) || {};
+  const names = [e.nameEsPlan, name, e.name, e.nameEn].filter(Boolean);
+  for (const n of names) if (STRETCH_GUIDE[n]) return STRETCH_GUIDE[n];
+  const idx = guideIndex();
+  for (const n of names) {
+    const k = idx.get(norm(n));
+    if (k && GUIDE[k]) return GUIDE[k];
+  }
+  return null;
+}
+
+const MUSCLE_ZONES = {
+  pecho: { pecho_med: 3, pecho_sup: 2, pecho_inf: 2 }, hombros: { delt_ant: 3, delt_lat: 2 }, biceps: { biceps: 3 }, braquial: { biceps: 3, antebrazo: 1 },
+  triceps: { triceps: 3 }, antebrazos: { antebrazo: 3 }, dorsales: { dorsal: 3 }, trapecio: { trap_sup: 3, trap_med: 2 },
+  'espalda baja': { lumbar: 3 }, lumbares: { lumbar: 3 }, abdomen: { abs_sup: 3, abs_inf: 2 }, oblicuos: { oblicuos: 3 }, serrato: { oblicuos: 2 },
+  gluteos: { gluteo: 3 }, cuadriceps: { cuadriceps: 3 }, isquiotibiales: { isquios: 3 }, gemelos: { gemelos: 3 }, soleo: { gemelos: 3 },
+  aductores: { aductores: 3 }, abductores: { gluteo_med: 3 }, 'flexores de cadera': { cuadriceps: 2, abs_inf: 1 },
+};
+
+// Zonas que trabaja: las de su guía o, si no tiene, por sus músculos y su nombre.
+function zonesFor(exId, name = '') {
+  const g = guideFor(exId, name);
+  if (g && g.zones) return g.zones;
+  const e = state.exMap.get(exId) || { name };
+  const z = {};
+  const add = (obj, scale = 1) => {
+    for (const [k, w] of Object.entries(obj)) z[k] = Math.max(z[k] || 0, Math.round(w * scale));
+  };
+  for (const m of e.muscles || []) add(MUSCLE_ZONES[norm(m)] || {}, 1);
+  for (const m of e.musclesSecondary || []) add(MUSCLE_ZONES[norm(m)] || {}, 1 / 3);
+  if (!Object.keys(z).length) for (const r of CATEGORY_REGIONS[e.category] || []) add(MUSCLE_ZONES[r === 'isquios' ? 'isquiotibiales' : r === 'lumbar' ? 'espalda baja' : r] || {}, 1);
+  const n = norm(`${e.name || ''} ${e.nameEn || ''} ${name}`);
+  const set = (obj) => {
+    for (const k of Object.keys(z)) delete z[k];
+    add(obj);
+  };
+  // Afinamos la zona según el tipo de ejercicio.
+  if (/inclin|incline/.test(n) && z.pecho_med) set({ pecho_sup: 3, delt_ant: 2, pecho_med: 1, triceps: 1 });
+  else if (/declin|decline|fondos|dips?\b/.test(n) && (z.pecho_med || z.triceps)) set({ pecho_inf: 3, pecho_med: 2, triceps: 2 });
+  else if (/agarre cerrado|close grip/.test(n) && /banca|bench/.test(n)) set({ triceps: 3, pecho_med: 2, delt_ant: 1 });
+  if (/elevacion lateral|lateral raise/.test(n)) set({ delt_lat: 3, delt_ant: 1, trap_sup: 1 });
+  else if (/elevacion frontal|front raise/.test(n)) set({ delt_ant: 3, pecho_sup: 1 });
+  else if (/apertura inversa|reverse fly|rear delt|face pull|posterior/.test(n)) set({ delt_post: 3, trap_med: 2, delt_lat: 1 });
+  else if (/remo al menton|upright row/.test(n)) set({ delt_lat: 3, trap_sup: 2 });
+  else if (/encogimiento|shrug/.test(n)) set({ trap_sup: 3 });
+  else if (/martillo|hammer/.test(n)) set({ antebrazo: 3, biceps: 2 });
+  else if (/muneca|wrist/.test(n)) set({ antebrazo: 3 });
+  else if (/talones|calf|gemelo|pantorrilla/.test(n)) set({ gemelos: 3 });
+  else if (/extension de piernas|leg extension/.test(n)) set({ cuadriceps: 3, vasto_medial: 3 });
+  else if (/curl femoral|leg curl|hamstring curl/.test(n)) set({ isquios: 3, gemelos: 1 });
+  else if (/hip thrust|puente de gluteos|glute bridge/.test(n)) set({ gluteo: 3, isquios: 1 });
+  else if (/abduc/.test(n)) set({ gluteo_med: 3 });
+  else if (/aduc|adduct/.test(n)) set({ aductores: 3 });
+  else if (/rumano|romanian|piernas rigidas|stiff/.test(n)) set({ isquios: 3, gluteo: 2, lumbar: 2 });
+  else if (/peso muerto|deadlift/.test(n)) set({ gluteo: 3, isquios: 3, lumbar: 2, trap_sup: 1, antebrazo: 1 });
+  else if (/sumo/.test(n) && /sentadilla|squat/.test(n)) set({ aductores: 3, gluteo: 3, cuadriceps: 2 });
+  else if (/sentadilla|squat|zancada|lunge|prensa|leg press|step/.test(n)) set({ cuadriceps: 3, gluteo: 2, aductores: 1 });
+  else if (/pullover/.test(n)) set({ dorsal: 3, pecho_med: 1, triceps: 1 });
+  else if (/jalon|pulldown|dominada|pull.?up|chin/.test(n)) set({ dorsal: 3, biceps: 2, trap_med: 1 });
+  else if (/\bremo\b|\brow/.test(n)) set({ dorsal: 3, trap_med: 2, delt_post: 1, biceps: 1 });
+  else if (/flexion de pecho|push.?up/.test(n)) set({ pecho_med: 3, delt_ant: 2, triceps: 2 });
+  else if (/elevacion de piernas|elevacion de rodillas|leg raise|knee raise|crunch inverso|reverse crunch/.test(n)) set({ abs_inf: 3, abs_sup: 1 });
+  else if (/giro|twist|lenador|woodchop|oblicu|oblique|lateral/.test(n) && (z.abs_sup || z.oblicuos)) set({ oblicuos: 3, abs_sup: 1 });
+  else if (/plancha|plank/.test(n)) set({ abs_sup: 2, abs_inf: 2, oblicuos: 1 });
+  else if (/crunch|abdominal|sit.?up/.test(n)) set({ abs_sup: 3, abs_inf: 1 });
+  return z;
+}
+
+let anatUid = 0;
+// Defs compartidos de la lámina (imagen, filtros y máscaras) para no repetir la imagen.
+function ensureAnatDefs() {
+  if (document.getElementById('anat-defs')) return;
+  const hair = [[215, 150, 115, 125], [620, 135, 115, 130]].map(([x, y, rx, ry]) => `<ellipse cx="${x}" cy="${y}" rx="${rx}" ry="${ry}" fill="#fff"/>`).join('');
+  document.body.insertAdjacentHTML(
+    'beforeend',
+    `<svg id="anat-defs" width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+      <image id="anat-pic" href="${ANAT_IMG}" width="${ANAT_W}" height="${ANAT_H}"/>
+      <filter id="anat-gray"><feColorMatrix type="saturate" values="0"/></filter>
+      <filter id="anat-blur" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation="9"/></filter>
+      <filter id="anat-blur2"><feGaussianBlur stdDeviation="12"/></filter>
+      <mask id="anat-body" maskUnits="userSpaceOnUse" x="0" y="0" width="${ANAT_W}" height="${ANAT_H}" style="mask-type:alpha"><use href="#anat-pic"/></mask>
+      <mask id="anat-hair" maskUnits="userSpaceOnUse" x="0" y="0" width="${ANAT_W}" height="${ANAT_H}"><g filter="url(#anat-blur2)">${hair}</g></mask>
+    </defs></svg>`
+  );
+}
+
+// Lámina pequeña con las zonas del ejercicio: rojo = principal, naranja = secundaria, amarillo = apoyo.
+function zoneMapHTML(zones) {
+  const list = Object.entries(zones).filter(([k, w]) => w > 0 && ZONES[k]);
+  if (!list.length) return '';
+  ensureAnatDefs();
+  // Se muestra la figura (frente o espalda) donde están las zonas importantes; si una
+  // zona de apoyo queda en la otra figura, igual aparece en la lista.
+  const strong = list.filter(([, w]) => w >= 2);
+  const pts = (strong.length ? strong : list).flatMap(([k]) => ZONES[k]);
+  const front = pts.some(([x]) => x < 430);
+  const back = pts.some(([x]) => x >= 430);
+  const x0 = front ? 0 : 420;
+  const x1 = back ? ANAT_W : 440;
+  const ys = pts.flatMap(([, y, , ry]) => [y - ry, y + ry]);
+  let y0 = Math.max(220, Math.min(...ys) - 150);
+  let y1 = Math.min(ANAT_H, Math.max(...ys) + 150);
+  if (y1 - y0 < 420) {
+    const c = (y0 + y1) / 2;
+    y0 = Math.max(0, c - 210);
+    y1 = Math.min(ANAT_H, y0 + 420);
+  }
+  const W = x1 - x0;
+  const H = y1 - y0;
+  const cls = { 3: 'h5', 2: 'h3', 1: 'h1' };
+  const shapes = list
+    .sort((a, b) => a[1] - b[1])
+    .map(([k, w]) => ZONES[k].map(([x, y, rx, ry]) => `<ellipse class="${cls[Math.min(3, w)]}" cx="${x}" cy="${y}" rx="${rx}" ry="${ry}"/>`).join(''))
+    .join('');
+  return `
+    <svg class="zone-map" viewBox="${x0} ${y0} ${W} ${H}" style="aspect-ratio:${W}/${H}" role="img" aria-label="Zona que trabaja">
+      <use href="#anat-pic" filter="url(#anat-gray)"/>
+      <g mask="url(#anat-body)" style="mix-blend-mode:color"><g filter="url(#anat-blur)">${shapes}</g></g>
+      <g mask="url(#anat-body)" style="mix-blend-mode:multiply" opacity="0.55"><g filter="url(#anat-blur)">${shapes}</g></g>
+      <use href="#anat-pic" mask="url(#anat-hair)"/>
+    </svg>`;
+}
+
+function zoneRowHTML(exId, name) {
+  const z = zonesFor(exId, name);
+  const map = zoneMapHTML(z);
+  if (!map) return '';
+  const rank = Object.entries(z)
+    .filter(([k, w]) => w > 0 && ZONE_LABEL[k])
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 4);
+  const word = { 3: 'principal', 2: 'secundaria', 1: 'apoyo' };
+  return `
+    <div class="zone-row">
+      ${map}
+      <ul class="zone-list small">
+        <li class="zone-title muted">Zona que trabaja</li>
+        ${rank.map(([k, w]) => `<li><i class="zdot z${Math.min(3, w)}"></i><span>${h(ZONE_LABEL[k])}</span><span class="muted">${word[Math.min(3, w)]}</span></li>`).join('')}
+      </ul>
+    </div>`;
+}
+
+/* ---------- instrucciones traducidas al español ----------
+   Se muestran las instrucciones originales del ejercicio (wger, ExerciseDB o Free Exercise DB).
+   Si vienen en inglés, la app las traduce (Google Translate y, si falla, MyMemory) y guarda la
+   traducción en el celular, así cada ejercicio se traduce una sola vez. Solo se envía el texto
+   del ejercicio: nada tuyo. */
+const TR_FAIL = new Set();
+const TR_BUSY = new Map();
+
+// Ajustes al español de Colombia.
+const toColombia = (t) =>
+  String(t)
+    .replace(/\bcoger\b/gi, 'tomar')
+    .replace(/\bcoge\b/gi, 'toma')
+    .replace(/\bcogiendo\b/gi, 'tomando')
+    .replace(/\bcoja\b/gi, 'tome')
+    .replace(/\bvuestr[oa]s?\b/gi, 'tu')
+    .replace(/\bordenador\b/gi, 'computador')
+    .replace(/\bmóvil\b/gi, 'celular');
+
+// Parte el texto en trozos de máximo n caracteres sin cortar frases.
+function chunks(text, n) {
+  const out = [];
+  let cur = '';
+  for (const sent of String(text).split(/(?<=[.!?])\s+|\n+/)) {
+    if (!sent.trim()) continue;
+    if ((cur + ' ' + sent).length > n && cur) {
+      out.push(cur);
+      cur = sent;
+    } else cur = cur ? `${cur} ${sent}` : sent;
+  }
+  if (cur) out.push(cur);
+  return out;
+}
+
+async function trGoogle(text) {
+  const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=es&dt=t&q=${encodeURIComponent(text)}`;
+  const res = await fetch(url, { credentials: 'omit', referrerPolicy: 'no-referrer' });
+  if (!res.ok) throw new Error(`google ${res.status}`);
+  const j = await res.json();
+  const out = (j[0] || []).map((x) => x[0]).join('');
+  if (!out.trim()) throw new Error('vacío');
+  return out;
+}
+
+async function trMyMemory(text) {
+  const url = `https://api.mymemory.translated.net/get?langpair=en|es&q=${encodeURIComponent(text)}`;
+  const res = await fetch(url, { credentials: 'omit', referrerPolicy: 'no-referrer' });
+  if (!res.ok) throw new Error(`mymemory ${res.status}`);
+  const j = await res.json();
+  const t = j && j.responseData && j.responseData.translatedText;
+  if (Number(j.responseStatus) !== 200 || !t || /MYMEMORY WARNING/i.test(t)) throw new Error('mymemory');
+  return t;
+}
+
+// Traduce un texto en inglés (respetando los párrafos).
+async function translateText(text) {
+  if (!navigator.onLine) throw new Error('sin internet');
+  const paras = String(text).split(/\n+/).filter((x) => x.trim());
+  const out = [];
+  for (const p of paras) {
+    let done = null;
+    try {
+      const parts = [];
+      for (const c of chunks(p, 1500)) parts.push(await trGoogle(c));
+      done = parts.join(' ');
+    } catch {
+      const parts = [];
+      for (const c of chunks(p, 450)) parts.push(await trMyMemory(c));
+      done = parts.join(' ');
+    }
+    out.push(toColombia(done));
+  }
+  return out.join('\n\n');
+}
+
+// Traduce y guarda las instrucciones de un ejercicio (una sola vez).
+function ensureSpanishSteps(exId) {
+  const e = state.exMap.get(exId);
+  if (!e || e.descEs || !isEnglishText(e.description)) return Promise.resolve(false);
+  if (TR_BUSY.has(exId)) return TR_BUSY.get(exId);
+  TR_FAIL.delete(exId);
+  const p = translateText(e.description)
+    .then(async (t) => {
+      e.descEs = t;
+      const { _s, ...clean } = e;
+      await db.apply('exercises', [clean], []);
+      return true;
+    })
+    .catch(() => {
+      TR_FAIL.add(exId);
+      return false;
+    })
+    .finally(() => TR_BUSY.delete(exId));
+  TR_BUSY.set(exId, p);
+  return p;
+}
+
+function stepsFor(exId) {
+  const e = state.exMap.get(exId) || {};
+  const split = (t) =>
+    String(t || '')
+      .split(/\n+/)
+      .map((x) => x.trim())
+      .filter(Boolean);
+  if (e.descEs) return { steps: split(e.descEs), source: 'translated' };
+  if (!e.description) return { steps: [], source: 'none' };
+  if (!isEnglishText(e.description)) return { steps: split(e.description), source: 'db' };
+  return { steps: [], source: TR_FAIL.has(exId) ? 'failed' : 'pending' };
+}
+
+function stepsHTML(exId, name, max = 6) {
+  const st = stepsFor(exId);
+  if (st.source === 'pending') return `<p class="muted small">Traduciendo las instrucciones al español…</p>`;
+  if (st.source === 'failed')
+    return `<p class="muted small">No se pudieron traducir las instrucciones ahora (revisa tu conexión).</p>
+      <button class="btn ghost small" data-action="retry-translate" data-id="${h(exId)}">Volver a intentar</button>`;
+  if (!st.steps.length) return `<p class="muted small">Este ejercicio no trae instrucciones en la base de datos.</p>`;
+  return `<ol class="how-steps">${st.steps.slice(0, max).map((t) => `<li>${h(t.length > 260 ? t.slice(0, 257) + '…' : t)}</li>`).join('')}</ol>`;
+}
+
+// Con internet, deja traducidas desde ya las instrucciones de los ejercicios de tus rutinas
+// y los nombres que siguen en inglés, para tenerlos en español aunque luego no haya señal.
+let bgTranslating = false;
+async function translateInBackground() {
+  if (bgTranslating || !navigator.onLine) return;
+  bgTranslating = true;
+  try {
+    const ids = new Set(state.routines.flatMap((r) => (r.items || []).map((i) => i.exId)));
+    if (state.active) for (const en of state.active.entries) ids.add(en.exId);
+    for (const id of ids) {
+      if (!navigator.onLine) break;
+      await ensureSpanishSteps(id);
+    }
+    await translateNames();
+  } finally {
+    bgTranslating = false;
+  }
+}
+
+// Nombres que las reglas no lograron pasar a español: se traducen en lotes.
+async function translateNames() {
+  // Candidatos: nombres sin tildes que no son de wger en español (si ya están en español, la traducción los deja igual).
+  const left = state.exercises.filter(
+    (e) =>
+      e.source !== 'custom' &&
+      !e.nameEsPlan &&
+      !e.nameTr &&
+      !/[áéíóúñ¿¡]/i.test(e.name) &&
+      (!e.nameEn || e.name === e.nameEn)
+  );
+  if (!left.length) return;
+  const batch = [];
+  let size = 0;
+  const flush = async () => {
+    if (!batch.length) return;
+    const text = batch.map((e) => e.name).join('\n');
+    let out;
+    try {
+      out = (await trGoogle(text)).split('\n');
+    } catch {
+      out = [];
+    }
+    const fixes = [];
+    batch.forEach((e, i) => {
+      const t = (out[i] || '').trim();
+      e.nameTr = true; // no se vuelve a intentar
+      if (t && out.length === batch.length && t.toLowerCase() !== e.name.toLowerCase()) {
+        e.nameEn = e.nameEn || e.name;
+        e.name = toColombia(t.charAt(0).toUpperCase() + t.slice(1));
+      }
+      const { _s, ...clean } = e;
+      fixes.push(clean);
+    });
+    await db.apply('exercises', fixes, []);
+    batch.length = 0;
+    size = 0;
+  };
+  for (const e of left) {
+    if (size + e.name.length > 1500) await flush();
+    batch.push(e);
+    size += e.name.length + 1;
+  }
+  await flush();
+  setExercises(await db.all('exercises'));
+  if (state.view === 'catalog') render();
+}
+
+// Una sola vez: la hiperextensión lumbar vuelve a registrar peso (se hace con disco).
+async function loadedHyperOnce(active) {
+  if (await db.get('kv', 'hyperW1')) return;
+  const fixes = [];
+  for (const e of state.exercises) {
+    if (!LOADED_NAME.test(`${e.nameEsPlan || ''} ${e.name || ''} ${e.nameEn || ''}`) || e.load === 'weight') continue;
+    const { _s, ...x } = e;
+    x.load = 'weight';
+    e.load = 'weight';
+    fixes.push(x);
+  }
+  if (fixes.length) await db.apply('exercises', fixes, []);
+  if (active) {
+    let changed = false;
+    for (const en of active.entries || []) {
+      if (en.kind || !LOADED_NAME.test(`${en.name} ${(state.exMap.get(en.exId) || {}).nameEn || ''}`)) continue;
+      for (const x of en.sets) if (!x.done && num(x.w) === 0) {
+        x.w = '';
+        changed = true;
+      }
+    }
+    if (changed) await db.put('kv', active, 'active');
+  }
+  await db.rawPut('kv', true, 'hyperW1');
+}
+
+// Una sola vez: los nombres, músculos y equipos del catálogo que quedaron en inglés pasan a español.
+async function spanishCatalogOnce() {
+  if (await db.get('kv', 'esV1')) return;
+  const fixes = [];
+  for (const e of state.exercises) {
+    if (e.source === 'custom') continue;
+    let changed = false;
+    const x = { ...e };
+    delete x._s;
+    if (!e.nameEsPlan && isEnglishName(e.name)) {
+      const es = nameToEs(e.name);
+      if (es !== e.name) {
+        x.nameEn = e.nameEn || e.name;
+        x.name = es;
+        changed = true;
+      }
+    }
+    const mm = (list) => (list || []).map(muscleFix);
+    const m1 = mm(e.muscles);
+    const m2 = mm(e.musclesSecondary);
+    const q = (e.equipment || []).map(equipFix);
+    if (JSON.stringify(m1) !== JSON.stringify(e.muscles || []) || JSON.stringify(m2) !== JSON.stringify(e.musclesSecondary || []) || JSON.stringify(q) !== JSON.stringify(e.equipment || [])) {
+      x.muscles = m1;
+      x.musclesSecondary = m2;
+      x.equipment = q;
+      changed = true;
+    }
+    if (changed) fixes.push(x);
+  }
+  if (fixes.length) {
+    await db.apply('exercises', fixes, []);
+    setExercises(await db.all('exercises'));
+  }
+  await db.rawPut('kv', true, 'esV1');
 }
 
 function entryHTML(en, ei) {
@@ -3739,6 +4151,7 @@ async function runDownload() {
       `Listo: ${all.length} ejercicios, ${withImg} con imagen.${missing.length ? ` No se pudo conectar con ${missing.join(' ni con ')}; inténtalo más tarde desde Ajustes.` : ''}`,
       6000
     );
+    translateInBackground();
   } catch (err) {
     state.downloading = null;
     render();
@@ -3887,6 +4300,9 @@ const actions = {
   },
   'open-ex'(el) {
     openExercise(el.dataset.id);
+    // Si las instrucciones están en inglés, se traducen y se actualiza la ficha.
+    const id = el.dataset.id;
+    if (stepsFor(id).source === 'pending') ensureSpanishSteps(id).then(() => $('#sheet').open && openExercise(id));
   },
   'add-to-routine'(el) {
     const id = el.dataset.id;
@@ -4092,14 +4508,31 @@ const actions = {
     saveActive();
     render();
   },
+  'retry-translate'(el) {
+    const id = el.dataset.id;
+    TR_FAIL.delete(id);
+    const inSheet = !!el.closest('#sheet');
+    el.closest('div, details').querySelectorAll('.how-steps, p, button[data-action="retry-translate"]').forEach((x) => x.remove());
+    ensureSpanishSteps(id).then(() => {
+      if (inSheet && $('#sheet').open) openExercise(id);
+      else render();
+    });
+  },
   'toggle-how'(el) {
-    const en = state.active.entries[Number(el.dataset.ei)];
+    const ei = Number(el.dataset.ei);
+    const en = state.active.entries[ei];
     en.showHow = !en.showHow;
     saveActive();
     const card = el.closest('.entry');
-    const tmp = document.createElement('div');
-    tmp.innerHTML = howToHTML(en, Number(el.dataset.ei));
-    card.querySelector('.howto').replaceWith(tmp.firstElementChild);
+    const redraw = () => {
+      const tmp = document.createElement('div');
+      tmp.innerHTML = howToHTML(en, ei);
+      const cur = card.querySelector('.howto');
+      if (cur) cur.replaceWith(tmp.firstElementChild);
+    };
+    redraw();
+    // Si las instrucciones están en inglés, se traducen y se redibuja al terminar.
+    if (en.showHow) ensureSpanishSteps(en.exId).then(() => card.isConnected && redraw());
   },
   'add-set'(el) {
     const en = state.active.entries[Number(el.dataset.ei)];

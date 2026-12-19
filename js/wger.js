@@ -113,7 +113,7 @@ export function normalizeExercise(raw) {
   return {
     id: 'w' + raw.id,
     source: 'wger',
-    name: main.name.trim(),
+    name: es ? main.name.trim() : nameToEs(main.name.trim()),
     nameEn: en ? en.name.trim() : '',
     description: htmlToText((es && es.description) || (en && en.description) || ''),
     category: CATEGORY_ES[categoryRaw] || 'Otros',
@@ -203,7 +203,7 @@ const MUSCLE_EN = {
 };
 const muscleEs = (m) => {
   const k = String(m || '').toLowerCase().trim();
-  return k in MUSCLE_EN ? MUSCLE_EN[k] : cap(k);
+  return k in MUSCLE_EN ? MUSCLE_EN[k] : MUSCLE_FIX[k] || cap(k);
 };
 
 const EQUIP_EN = {
@@ -215,7 +215,234 @@ const EQUIP_EN = {
   'stability ball': 'Balón suizo', 'exercise ball': 'Balón suizo', 'medicine ball': 'Balón medicinal',
   'bosu ball': 'Bosu', 'foam roll': 'Rodillo', roller: 'Rodillo', tire: 'Neumático', hammer: 'Martillo', other: 'Otro',
 };
-const equipEs = (e) => EQUIP_EN[String(e || '').toLowerCase().trim()] || cap(e);
+const equipEs = (e) => EQUIP_EN[String(e || '').toLowerCase().trim()] || EQUIP_FIX[String(e || '').toLowerCase().trim()] || cap(e);
+
+/* ---------- nombres y textos en español ----------
+   Las bases de ejercicios vienen casi todas en inglés. Los nombres se traducen
+   con reglas (equipo + variante + movimiento); los textos largos se traducen en
+   el celular cuando este lo permite, y si no, la app muestra su guía en español. */
+
+const EN_WORDS = /\b(the|and|with|your|you|keep|hold|slowly|back|position|starting|start|lower|raise|repeat|until|while|arms?|legs?|feet|hands?|knees?|elbows?|shoulders?|chest|bench|floor|grip|weight|push|pull|press|curl|squat|lunge|row|stretch|raise)\b/gi;
+const ES_WORDS = /\b(el|la|los|las|con|tu|tus|de|del|y|hasta|mant[eé]n|baja|sube|hacia|para|que|una?|brazos?|piernas?|pies|manos|rodillas|codos|hombros|pecho|banco|piso|agarre|peso)\b/gi;
+
+// ¿El texto está en inglés? Compara palabras frecuentes de cada idioma.
+export function isEnglishText(t) {
+  const s = String(t || '');
+  if (!s.trim()) return false;
+  if (/[áéíóúñ¿¡]/i.test(s)) return false;
+  const en = (s.match(EN_WORDS) || []).length;
+  const es = (s.match(ES_WORDS) || []).length;
+  return en > es;
+}
+
+const NAME_EQUIP = [
+  [/\b(smith machine|smith)\b/, 'en máquina Smith'],
+  [/\b(ez[- ]?bar|ez[- ]?barbell|ez[- ]?curl bar|e-z curl bar|ez)\b/, 'con barra Z'],
+  [/\b(trap bar|hex bar)\b/, 'con barra hexagonal'],
+  [/\b(dumbbells?|db)\b/, 'con mancuernas'],
+  [/\b(barbell|olympic barbell)\b/, 'con barra'],
+  [/\b(cables?)\b/, 'en polea'],
+  [/\b(lever|machine|sled|leverage)\b/, 'en máquina'],
+  [/\b(resistance bands?|bands?)\b/, 'con banda'],
+  [/\b(kettlebells?)\b/, 'con kettlebell'],
+  [/\b(medicine ball)\b/, 'con balón medicinal'],
+  [/\b(stability ball|exercise ball|swiss ball)\b/, 'en balón suizo'],
+  [/\b(bosu ball|bosu)\b/, 'en bosu'],
+  [/\b(suspension|trx)\b/, 'en TRX'],
+  [/\b(weighted)\b/, 'con peso'],
+  [/\b(assisted)\b/, 'asistido'],
+  [/\b(body ?weight|body only)\b/, ''],
+];
+
+// Movimientos: [patrón, nombre, femenino].
+const NAME_BASE = [
+  [/\bclose[- ]grip bench press\b/, 'press de banca agarre cerrado'],
+  [/\bbench press\b/, 'press de banca'],
+  [/\b(military press|overhead press|shoulder press)\b/, 'press de hombros'],
+  [/\barnold press\b/, 'press Arnold'],
+  [/\bchest press\b/, 'press de pecho'],
+  [/\bfloor press\b/, 'press en el piso'],
+  [/\bleg press\b/, 'prensa de piernas', true],
+  [/\bpush[- ]?press\b/, 'push press'],
+  [/\bhack squat\b/, 'sentadilla hack', true],
+  [/\bfront squat\b/, 'sentadilla frontal', true],
+  [/\bgoblet squat\b/, 'sentadilla goblet', true],
+  [/\bsplit squat\b/, 'sentadilla dividida', true],
+  [/\bsquats?\b/, 'sentadilla', true],
+  [/\bplie\b/, 'sentadilla plié', true],
+  [/\blunges?\b/, 'zancada', true],
+  [/\bstep[- ]?ups?\b/, 'subida al cajón', true],
+  [/\b(romanian deadlift|rdl)\b/, 'peso muerto rumano'],
+  [/\b(stiff[- ]leg(ged)? deadlift)\b/, 'peso muerto con piernas rígidas'],
+  [/\bdeadlifts?\b/, 'peso muerto'],
+  [/\bgood mornings?\b/, 'buenos días'],
+  [/\bhip thrusts?\b/, 'hip thrust'],
+  [/\bside bridges?\b/, 'plancha lateral', true],
+  [/\b(glute bridge|hip bridge|bridge)\b/, 'puente de glúteos'],
+  [/\bcalf raises?\b/, 'elevación de talones', true],
+  [/\bshrugs?\b/, 'encogimiento de hombros'],
+  [/\bupright rows?\b/, 'remo al mentón'],
+  [/\blateral raises?\b/, 'elevación lateral', true],
+  [/\bfront raises?\b/, 'elevación frontal', true],
+  [/\b(rear delt(oid)? (fly|flye|raise|row)s?|reverse (fly|flye)s?)\b/, 'apertura inversa', true],
+  [/\bface pulls?\b/, 'face pull'],
+  [/\bpec deck\b/, 'pec deck'],
+  [/\b(fly|flye|flyes|flys)\b/, 'apertura', true],
+  [/\bcrossovers?\b/, 'cruce de poleas'],
+  [/\bpull[- ]?overs?\b/, 'pullover'],
+  [/\bhammer curls?\b/, 'curl martillo'],
+  [/\bpreacher curls?\b/, 'curl en banco Scott'],
+  [/\bconcentration curls?\b/, 'curl concentrado'],
+  [/\bspider curls?\b/, 'curl araña'],
+  [/\bwrist curls?\b/, 'curl de muñeca'],
+  [/\b(leg curl|hamstring curl)s?\b/, 'curl femoral'],
+  [/\bcurls?\b/, 'curl'],
+  [/\bleg extensions?\b/, 'extensión de piernas', true],
+  [/\b(skull ?crushers?|lying triceps extensions?)\b/, 'rompecráneos'],
+  [/\b(push ?downs?|press ?downs?)\b/, 'extensión de tríceps hacia abajo', true],
+  [/\b(triceps?|tricep) extensions?\b/, 'extensión de tríceps', true],
+  [/\bkick ?backs?\b/, 'patada', true],
+  [/\b(back extensions?|hyperextensions?)\b/, 'hiperextensión', true],
+  [/\bextensions?\b/, 'extensión', true],
+  [/\b(lat )?pull ?downs?\b/, 'jalón al pecho'],
+  [/\bchin[- ]?ups?\b/, 'dominada supina', true],
+  [/\bpull[- ]?ups?\b/, 'dominada', true],
+  [/\bpush[- ]?ups?\b/, 'flexión de pecho', true],
+  [/\bdips?\b/, 'fondos'],
+  [/\brows?\b/, 'remo'],
+  [/\b(sit[- ]?ups?)\b/, 'abdominal'],
+  [/\breverse crunch(es)?\b/, 'crunch inverso'],
+  [/\bcrunch(es)?\b/, 'crunch'],
+  [/\b(hanging )?leg raises?\b/, 'elevación de piernas', true],
+  [/\bknee raises?\b/, 'elevación de rodillas', true],
+  [/\bside planks?\b/, 'plancha lateral', true],
+  [/\bplanks?\b/, 'plancha', true],
+  [/\brussian twists?\b/, 'giro ruso'],
+  [/\b(wood ?chop(per)?s?)\b/, 'leñador'],
+  [/\b(ab )?(roll ?outs?|wheel|roller)\b/, 'rueda abdominal', true],
+  [/\bair bike\b/, 'bicicleta de aire', true],
+  [/\bmountain climbers?\b/, 'escalador'],
+  [/\bburpees?\b/, 'burpee'],
+  [/\bjumping jacks?\b/, 'jumping jacks'],
+  [/\bfarmers? walk\b/, 'caminata de granjero', true],
+  [/\bcleans?\b/, 'cargada', true],
+  [/\bsnatch(es)?\b/, 'arranque'],
+  [/\bthrusters?\b/, 'thruster'],
+  [/\bswings?\b/, 'swing'],
+  [/\badduct(ion|or)s?\b/, 'aducción', true],
+  [/\babduct(ion|or)s?\b/, 'abducción', true],
+  [/\brotations?\b/, 'rotación', true],
+  [/\btwists?\b/, 'giro'],
+  [/\bstretch(es)?\b/, 'estiramiento'],
+  [/\bpress\b/, 'press'],
+  [/\braises?\b/, 'elevación', true],
+  [/\bwalk(ing)?\b/, 'caminata', true],
+  [/\b(run|running|jog|jogging)\b/, 'trote'],
+  [/\b(bike|bicycle|cycling|bicycling)\b/, 'bicicleta', true],
+];
+
+// Variantes: [patrón, masculino, femenino].
+const NAME_MOD = [
+  [/\b(close|narrow)[- ]grip\b/, 'agarre cerrado', 'agarre cerrado', 'grip'],
+  [/\bwide[- ]grip\b/, 'agarre abierto', 'agarre abierto', 'grip'],
+  [/\b(neutral|parallel|hammer)[- ]grip\b/, 'agarre neutro', 'agarre neutro', 'grip'],
+  [/\b(underhand|supinated|reverse)[- ]grip\b/, 'agarre supino', 'agarre supino', 'grip'],
+  [/\b(overhand|pronated)[- ]grip\b/, 'agarre prono', 'agarre prono', 'grip'],
+  [/\bincline\b/, 'inclinado', 'inclinada'],
+  [/\bdecline\b/, 'declinado', 'declinada'],
+  [/\breverse\b/, 'inverso', 'inversa'],
+  [/\balternat(e|ing)\b/, 'alterno', 'alterna'],
+  [/\bside\b/, 'lateral', 'lateral'],
+  [/\bfront\b/, 'frontal', 'frontal'],
+  [/\brear\b/, 'posterior', 'posterior'],
+  [/\boblique\b/, 'oblicuo', 'oblicua'],
+  [/\bsumo\b/, 'sumo', 'sumo'],
+  [/\bbulgarian\b/, 'búlgaro', 'búlgara'],
+  [/\bisometric\b/, 'isométrico', 'isométrica'],
+  [/\bpartial\b/, 'parcial', 'parcial'],
+  [/\b(one|single)[- ]arm\b/, 'a una mano', 'a una mano'],
+  [/\b(one|single)[- ]leg\b/, 'a una pierna', 'a una pierna'],
+  [/\boverhead\b/, 'sobre la cabeza', 'sobre la cabeza'],
+  [/\bbehind (the )?(neck|head)\b/, 'tras nuca', 'tras nuca'],
+  [/\bbent[- ]over\b/, 'inclinado hacia adelante', 'inclinada hacia adelante'],
+  [/\bwith rope\b|\brope\b/, 'con cuerda', 'con cuerda'],
+  [/\bpause[d]?\b/, 'con pausa', 'con pausa'],
+  [/\b(jump|jumping)\b/, 'con salto', 'con salto'],
+  [/\bseated\b/, 'sentado', 'sentado', 'pose'],
+  [/\bstanding\b/, 'de pie', 'de pie', 'pose'],
+  [/\blying\b/, 'acostado', 'acostado', 'pose'],
+  [/\bkneeling\b/, 'de rodillas', 'de rodillas', 'pose'],
+  [/\bhanging\b/, 'colgado', 'colgado', 'pose'],
+  [/\bwalking\b/, 'caminando', 'caminando', 'pose'],
+];
+
+// Convierte un nombre en inglés a español. Si no reconoce el movimiento, lo deja igual.
+export function nameToEs(name) {
+  const raw = String(name || '').trim();
+  if (!raw || !isEnglishName(raw)) return raw;
+  let t = ' ' + raw.toLowerCase().replace(/[()\[\],]/g, ' ').replace(/\s+-\s+/g, ' ').replace(/\s+/g, ' ') + ' ';
+  let equip = '';
+  for (const [re, es] of NAME_EQUIP) {
+    if (re.test(t)) {
+      if (!equip && es) equip = es;
+      t = t.replace(re, ' ');
+    }
+  }
+  let base = '';
+  let fem = false;
+  for (const [re, es, f] of NAME_BASE) {
+    if (re.test(t)) {
+      base = es;
+      fem = !!f;
+      t = t.replace(re, ' ');
+      break;
+    }
+  }
+  const mods = [];
+  for (const [re, m, f, kind] of NAME_MOD) {
+    if (re.test(t)) {
+      mods.push([m, f, kind || 'mod']);
+      t = t.replace(re, ' ');
+    }
+  }
+  if (!base) return raw; // movimiento desconocido: mejor el nombre original que uno inventado
+  const rest = t.replace(/\b(the|a|an|on|with|to|of|and|for|in|at|position|exercise|variation|version|v\. ?\d|medium|grip)\b/g, ' ').trim().replace(/\s+/g, ' ');
+  const pick = (kind) => mods.filter((x) => x[2] === kind).map(([m, f]) => (fem ? f : m));
+  // Orden: movimiento, variante, postura, equipo y, al final, el agarre.
+  const parts = [base, ...pick('mod'), ...pick('pose')];
+  if (equip && !base.includes(equip.split(' ').pop().slice(0, 5))) parts.push(equip);
+  let out = parts.join(' ').replace(/\s+/g, ' ').trim();
+  const grips = pick('grip');
+  if (grips.length) out += `, ${grips.join(', ')}`;
+  if (rest && rest.length <= 18 && !/\d{2,}/.test(rest)) out += ` (${rest})`;
+  return out.charAt(0).toUpperCase() + out.slice(1);
+}
+
+// Un nombre está en inglés si no tiene tildes y usa palabras inglesas típicas de ejercicios.
+export function isEnglishName(n) {
+  const s = String(n || '').toLowerCase();
+  if (/[áéíóúñ]/.test(s)) return false;
+  if (/\b(de|con|en|la|el|los|las|al|del|para|sobre|tras|sentado|polea|mancuernas|barra|prensa|remo|sentadilla|zancada|estiramiento|apertura)\b/.test(s)) return false;
+  return /\b(?:dumbbell|barbell|cable|lever|machine|band|kettlebell|press|curl|squat|lunge|row|raise|fly|flye|extension|pulldown|pushdown|pull|push|deadlift|crunch|plank|stretch|shrug|dip|bridge|thrust|kickback|incline|decline|seated|standing|lying|grip|calf|leg|arm|chest|back|shoulder|hip|twist|walk|jump|bike|sit|up|roller|wheel|swing|clean|snatch|burpee|climber|jack|ab)s?\b/.test(s);
+}
+
+const MUSCLE_FIX = {
+  core: 'Abdomen', 'upper chest': 'Pecho', 'lower chest': 'Pecho', pecs: 'Pecho', 'inner thighs': 'Aductores', groin: 'Aductores',
+  brachialis: 'Bíceps', 'rotator cuff': 'Hombros', 'rear delts': 'Hombros', 'front delts': 'Hombros', ankles: 'Gemelos',
+  'ankle stabilizers': 'Gemelos', feet: 'Gemelos', shins: 'Tibial', 'grip muscles': 'Antebrazos', 'wrist flexors': 'Antebrazos',
+  'wrist extensors': 'Antebrazos', hands: 'Antebrazos', rhomboids: 'Trapecio', sternocleidomastoid: 'Cuello', 'lower abs': 'Abdomen',
+  'upper abs': 'Abdomen', 'hip abductors': 'Abductores', 'hip adductors': 'Aductores', 'erector spinae': 'Espalda baja',
+  latissimus: 'Dorsales', 'teres major': 'Dorsales', 'teres minor': 'Hombros', infraspinatus: 'Hombros', quadratus: 'Espalda baja',
+};
+const EQUIP_FIX = {
+  'wheel roller': 'Rueda abdominal', 'stationary bike': 'Bicicleta estática', 'elliptical machine': 'Elíptica',
+  'stepmill machine': 'Escaladora', 'skierg machine': 'Máquina de esquí', 'upper body ergometer': 'Ergómetro de brazos',
+  rope: 'Polea', 'body weight': 'Peso corporal', weighted: 'Peso corporal',
+};
+// Corrige nombres de músculos y equipos que quedaron en inglés.
+export const muscleFix = (m) => MUSCLE_EN[String(m || '').toLowerCase().trim()] ?? MUSCLE_FIX[String(m || '').toLowerCase().trim()] ?? m;
+export const equipFix = (q) => EQUIP_EN[String(q || '').toLowerCase().trim()] ?? EQUIP_FIX[String(q || '').toLowerCase().trim()] ?? q;
+
 
 // Palabra de equipo en un nombre inglés y el equipo en español que le corresponde.
 const EQUIP_TOKEN = {
@@ -251,7 +478,7 @@ export async function downloadFedb() {
       return {
         id: 'f' + String(x.id || x.name).replace(/\W+/g, '_'),
         source: 'fedb',
-        name: cap(x.name),
+        name: nameToEs(cap(x.name)),
         nameEn: cap(x.name),
         description: stepsText(x.instructions),
         category: x.category === 'cardio' ? 'Cardio' : CAT_FROM_MUSCLE[muscles[0]] || 'Otros',
@@ -283,7 +510,7 @@ export async function downloadEdb(onProgress) {
       out.push({
         id: 'e' + String(x.exerciseId || x.name).replace(/\W+/g, '_'),
         source: 'edb',
-        name: cap(x.name),
+        name: nameToEs(cap(x.name)),
         nameEn: cap(x.name),
         description: stepsText(x.instructions),
         category: CAT_FROM_BODYPART[String((x.bodyParts || [])[0] || '').toLowerCase()] || CAT_FROM_MUSCLE[muscles[0]] || 'Otros',

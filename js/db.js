@@ -164,18 +164,25 @@ export const db = {
     const os = tx.objectStore('exercises');
     const current = await asPromise(os.getAll());
     const keep = new Set(newList.map((e) => e.id));
-    const photos = new Map(current.filter((e) => e.userImage).map((e) => [e.id, e.userImage]));
-    const esNames = new Map(current.filter((e) => e.nameEsPlan).map((e) => [e.id, e.nameEsPlan]));
-    const marks = new Map(current.filter((e) => e._m).map((e) => [e.id, e._m]));
+    const prev = new Map(current.map((e) => [e.id, e]));
     for (const e of current) {
       if (e.source !== 'custom' && !keep.has(e.id)) os.delete(e.id);
     }
     for (const e of newList) {
-      if (photos.has(e.id)) e.userImage = photos.get(e.id); // conservar tus fotos
-      if (marks.has(e.id)) e._m = marks.get(e.id);
-      if (esNames.has(e.id) && e.name === e.nameEn) {
-        e.name = esNames.get(e.id); // conservar el nombre en español del plan
-        e.nameEsPlan = e.name;
+      const old = prev.get(e.id);
+      if (old) {
+        if (old.userImage) e.userImage = old.userImage; // conservar tus fotos
+        if (old._m) e._m = old._m;
+        if (old.load) e.load = old.load; // con peso o solo repeticiones
+        if (old.descEs && old.description === e.description) e.descEs = old.descEs; // traducción ya hecha
+        if (old.nameTr) {
+          e.nameTr = true;
+          if (old.nameEn && old.nameEn === (e.nameEn || e.name)) e.name = old.name;
+        }
+        if (old.nameEsPlan) {
+          e.name = old.nameEsPlan; // conservar el nombre en español del plan
+          e.nameEsPlan = old.nameEsPlan;
+        }
       }
       os.put(e);
     }

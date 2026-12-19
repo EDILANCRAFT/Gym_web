@@ -887,3 +887,21 @@ details.desc p { white-space: pre-line; margin-top: 8px; color: var(--muted); }
 .rest-gap span { display: grid; place-items: center; }
 .rest-gap svg { width: 15px; height: 15px; }
 .cal-note { margin: -4px 0 0; }
+
+/* ---------- zona que trabaja (lámina pequeña) ---------- */
+.zone-row { display: grid; grid-template-columns: minmax(0, 52%) 1fr; gap: 12px; align-items: center; margin: 2px 0 10px; }
+.zone-map { width: 100%; height: auto; max-height: 200px; display: block; justify-self: center; }
+.zone-map .h5 { fill: var(--h5); }
+.zone-map .h3 { fill: var(--h3); opacity: 0.85; }
+.zone-map .h1 { fill: var(--h1); opacity: 0.7; }
+.zone-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.zone-list .zone-title { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.04em; }
+.zone-list li { display: grid; grid-template-columns: auto 1fr; column-gap: 8px; align-items: center; }
+.zone-list li > .muted { grid-column: 2; font-size: 0.75rem; margin-top: -3px; }
+.zdot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+.zdot.z3 { background: var(--h5); }
+.zdot.z2 { background: var(--h3); }
+.zdot.z1 { background: var(--h1); }
+.how-tip { margin: 6px 0 0; padding: 8px 10px; border-radius: 10px; background: var(--surface-2); }
+.desc-body { padding: 4px 0 0; }
+.how-content .zone-row, .desc-body .zone-row { margin: 12px 0; padding-top: 10px; border-top: 1px solid var(--line); }
